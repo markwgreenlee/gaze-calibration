@@ -1,13 +1,14 @@
 """Gaze-calibration run for MR-based eye tracking (DeepMReye), neck-vibration study.
 
 A white dot steps around a virtual clock face: twelve o'clock, back to centre, one o'clock, back
-to centre, and so on, 1000 ms per position. Targets sit on two rings, 7.5 deg and 3.75 deg, so the
-decoder is fine-tuned across the gaze range rather than only at its edge. Rings alternate
-revolution by revolution — outer, inner, outer, inner clockwise, then the same anticlockwise — so
-eccentricity is not confounded with time in the scanner. Two revolutions per ring per direction
-give 192 s of targets, bracketed by 10 s of central fixation at each end so the discarded dummy
-volumes and the BOLD baseline are not spent on a moving target: 212 s in total, 106 volumes at
-TR 2 s. The participant looks at the dot wherever it appears and presses a key whenever it turns
+to centre, and so on, 2000 ms per position (one TR, so every volume holds a single gaze position).
+Targets sit on two rings, 7.5 deg and 3.75 deg, so the decoder is fine-tuned across the gaze range
+rather than only at its edge. Rings alternate revolution by revolution — outer, inner, outer, inner
+clockwise, then inner, outer, inner, outer anticlockwise — so eccentricity is not confounded with
+time in the scanner. Two revolutions per ring per direction give 96 targets and 96 returns to
+centre, 384 s, bracketed by 10 s of central fixation at each end so the discarded dummy volumes
+and the BOLD baseline are not spent on a moving target: 404 s in total, 202 volumes at TR 2 s.
+The participant looks at the dot wherever it appears and presses a key whenever it turns
 red for 100 ms; that task is what enforces foveation of each target, which is what makes the run
 usable as calibration.
 
