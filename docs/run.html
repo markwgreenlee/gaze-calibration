@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaze calibration run</title>
+<style>
+  :root { --ink:#1a1a1a; --mute:#5c6670; --rule:#d9dde0; --accent:#1f78b4; --bg:#fff;
+          --panel:#f6f8f9; --warn:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --ink:#e8eaec; --mute:#9aa4ad; --rule:#3a4249;
+          --accent:#6cb4ee; --bg:#15191c; --panel:#1e2428; --warn:#ff8a80; }
+  }
+  :root[data-theme="dark"] { --ink:#e8eaec; --mute:#9aa4ad; --rule:#3a4249; --accent:#6cb4ee;
+          --bg:#15191c; --panel:#1e2428; --warn:#ff8a80; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width:46rem; margin:0 auto; padding:2rem 16px 4rem; }
+  h1 { font-size:1.5rem; margin:0 0 .3rem; font-weight:600; }
+  .sub { color:var(--mute); margin:0 0 1.5rem; }
+  fieldset { border:1px solid var(--rule); border-radius:6px; padding:.8rem 1rem 1rem; margin:0 0 1rem;
+             background:var(--panel); }
+  legend { font-weight:600; padding:0 .3rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(13rem, 1fr)); gap:.7rem 1rem; }
+  label { display:block; font-size:.85rem; color:var(--mute); }
+  input[type=text], input[type=number], select { width:100%; padding:.35rem .45rem; font:inherit;
+         color:var(--ink); background:var(--bg); border:1px solid var(--rule); border-radius:4px; }
+  .check { display:flex; gap:.45rem; align-items:center; font-size:.92rem; color:var(--ink); }
+  .derived { font-size:.9rem; margin:.6rem 0 0; color:var(--mute); }
+  .derived b { color:var(--ink); }
+  .err { color:var(--warn); font-weight:600; }
+  button { font:inherit; padding:.55rem 1.1rem; border-radius:5px; border:1px solid var(--accent);
+           background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; margin-top:1rem; }
+  pre { background:var(--panel); border:1px solid var(--rule); border-radius:6px; padding:.8rem;
+        overflow-x:auto; font-size:.82rem; }
+  a { color:var(--accent); }
+  #stage { position:fixed; inset:0; background:#000; display:none; cursor:none; }
+  #stage canvas { display:block; width:100%; height:100%; }
+  #msg { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+         text-align:center; color:#fff; background:#000; font-size:1.6rem; line-height:1.6;
+         padding:2rem; cursor:none; }
+  .files li { margin:.2rem 0; }
+</style>
+</head>
+<body>
+<div class="wrap" id="setup">
+  <h1>Clock-face gaze calibration</h1>
+  <p class="sub">Browser version of <code>neck_vib_calibration.py</code>: the same schedule, flashes,
+  timing log, events file and DeepMReye gaze labels. Settings are remembered on this computer.</p>
+
+  <fieldset>
+    <legend>Run</legend>
+    <div class="grid">
+      <div><label for="participant">Participant</label><input id="participant" type="text" value="TEST"></div>
+      <div><label for="session">Session</label><input id="session" type="text" value="lab"></div>
+      <div><label for="run">Run</label><input id="run" type="text" value="1"></div>
+      <div><label for="series">Scanner series (optional)</label><input id="series" type="text" value=""></div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Screen as the participant sees it</legend>
+    <div class="grid">
+      <div><label for="width_mm">Visible image width (mm)</label><input id="width_mm" type="number" step="any" value="597"></div>
+      <div><label for="height_mm">Visible image height (mm)</label><input id="height_mm" type="number" step="any" value="336"></div>
+      <div><label for="distance_mm">Eye to screen (mm)</label><input id="distance_mm" type="number" step="any" value="1200"></div>
+      <div><label for="refresh_hz">Nominal refresh (Hz)</label><input id="refresh_hz" type="number" step="any" value="60"></div>
+    </div>
+    <p class="derived" id="screenInfo"></p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Protocol</legend>
+    <div class="grid">
+      <div><label for="rings">Rings (deg, comma-separated)</label><input id="rings" type="text" value="7.5,3.75"></div>
+      <div><label for="revolutions">Revolutions per ring per direction</label><input id="revolutions" type="number" min="1" value="2"></div>
+      <div><label for="ring_order">Ring order</label>
+        <select id="ring_order"><option value="interleaved">interleaved</option><option value="blocked">blocked</option></select></div>
+      <div><label for="lead_in">Lead-in fixation (s)</label><input id="lead_in" type="number" step="any" min="0" value="10"></div>
+      <div><label for="lead_out">Lead-out fixation (s)</label><input id="lead_out" type="number" step="any" min="0" value="10"></div>
+      <div><label for="flashes">Red flashes (blank = one per ~4 s)</label><input id="flashes" type="number" min="1" value=""></div>
+    </div>
+    <p class="derived" id="protoInfo"></p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Scanner</legend>
+    <div class="grid">
+      <div class="check"><input id="scanner" type="checkbox"><label for="scanner" style="color:var(--ink)">Wait for scanner trigger</label></div>
+      <div><label for="trigger_key">Trigger key</label><input id="trigger_key" type="text" value="5"></div>
+      <div><label for="response_keys">Response keys (comma-separated)</label><input id="response_keys" type="text" value="space,1"></div>
+      <div><label for="tr">TR (s)</label><input id="tr" type="number" step="any" value="2.0"></div>
+      <div><label for="volumes">Volumes in series (blank = run length)</label><input id="volumes" type="number" min="1" value=""></div>
+      <div><label for="lead_volumes">Volumes saved before trigger</label><input id="lead_volumes" type="number" min="0" value="0"></div>
+    </div>
+  </fieldset>
+
+  <div class="row">
+    <button id="start">Start full screen</button>
+    <button id="startWin" class="secondary">Test in this window</button>
+    <span id="startErr" class="err"></span>
+  </div>
+  <p class="derived">During the run: <b>Esc</b> aborts. Without the scanner option the run starts
+  with <b>space</b>; with it, on the trigger key. Keep this tab in front and the computer awake.</p>
+
+  <div id="results" style="display:none">
+    <h1 style="margin-top:2rem">Run finished</h1>
+    <p class="derived" id="savedNote"></p>
+    <ul class="files" id="fileList"></ul>
+    <div class="row"><button id="saveAll">Save all files again</button></div>
+    <pre id="summary"></pre>
+  </div>
+</div>
+
+<div id="msg"></div>
+<div id="stage"><canvas id="cv"></canvas></div>
+
+<!-- Schedule, geometry, flashes and labels: a direct port of calib_schedule.py.
+     Pure functions, no DOM, so test_calib_schedule_js.py can run it under Node and compare it
+     with the Python module. -->
+<script id="calib-schedule">
+(function (root) {
+  "use strict";
+
+  // ---------------------------------------------------------------- Python's random module
+  // MT19937 seeded exactly as CPython's random.seed(int), with random(), uniform() and shuffle()
+  // drawing the same numbers in the same order, so the red flashes match the PsychoPy run.
+  function PyRandom(seed) {
+    this.mt = new Uint32Array(624); this.mti = 625;
+    let s = Math.abs(Math.trunc(seed)); const key = [];
+    if (s === 0) key.push(0);
+    while (s > 0) { key.push(s % 4294967296); s = Math.floor(s / 4294967296); }
+    this._initByArray(key);
+  }
+  PyRandom.prototype._initGen = function (s) {
+    const mt = this.mt; mt[0] = s >>> 0;
+    for (let i = 1; i < 624; i++) {
+      const p = mt[i - 1] ^ (mt[i - 1] >>> 30);
+      mt[i] = (Math.imul(1812433253, p) + i) >>> 0;
+    }
+    this.mti = 624;
+  };
+  PyRandom.prototype._initByArray = function (key) {
+    const mt = this.mt; this._initGen(19650218);
+    let i = 1, j = 0, k = Math.max(624, key.length);
+    for (; k; k--) {
+      const p = mt[i - 1] ^ (mt[i - 1] >>> 30);
+      mt[i] = ((mt[i] ^ Math.imul(p, 1664525)) + key[j] + j) >>> 0;
+      i++; j++;
+      if (i >= 624) { mt[0] = mt[623]; i = 1; }
+      if (j >= key.length) j = 0;
+    }
+    for (k = 623; k; k--) {
+      const p = mt[i - 1] ^ (mt[i - 1] >>> 30);
+      mt[i] = ((mt[i] ^ Math.imul(p, 1566083941)) - i) >>> 0;
+      i++;
+      if (i >= 624) { mt[0] = mt[623]; i = 1; }
+    }
+    mt[0] = 0x80000000;
+  };
+  PyRandom.prototype.genrand = function () {
+    const mt = this.mt; let y;
+    if (this.mti >= 624) {
+      let kk;
+      for (kk = 0; kk < 624 - 397; kk++) {
+        y = (mt[kk] & 0x80000000) | (mt[kk + 1] & 0x7fffffff);
+        mt[kk] = mt[kk + 397] ^ (y >>> 1) ^ ((y & 1) ? 0x9908b0df : 0);
+      }
+      for (; kk < 623; kk++) {
+        y = (mt[kk] & 0x80000000) | (mt[kk + 1] & 0x7fffffff);
+        mt[kk] = mt[kk + (397 - 624)] ^ (y >>> 1) ^ ((y & 1) ? 0x9908b0df : 0);
+      }
+      y = (mt[623] & 0x80000000) | (mt[0] & 0x7fffffff);
+      mt[623] = mt[396] ^ (y >>> 1) ^ ((y & 1) ? 0x9908b0df : 0);
+      this.mti = 0;
+    }
+    y = mt[this.mti++];
+    y ^= (y >>> 11); y ^= (y << 7) & 0x9d2c5680; y ^= (y << 15) & 0xefc60000; y ^= (y >>> 18);
+    return y >>> 0;
+  };
+  PyRandom.prototype.random = function () {
+    const a = this.genrand() >>> 5, b = this.genrand() >>> 6;
+    return (a * 67108864.0 + b) * (1.0 / 9007199254740992.0);
+  };
+  PyRandom.prototype.uniform = function (a, b) { return a + (b - a) * this.random(); };
+  PyRandom.prototype._randbelow = function (n) {        // n < 2**32 here
+    const k = Math.floor(Math.log2(n)) + 1;             // n.bit_length()
+    let r = this.genrand() >>> (32 - k);
+    while (r >= n) r = this.genrand() >>> (32 - k);
+    return r;
+  };
+  PyRandom.prototype.shuffle = function (x) {
+    for (let i = x.length - 1; i > 0; i--) {
+      const j = this._randbelow(i + 1); const t = x[i]; x[i] = x[j]; x[j] = t;
+    }
+  };
+
+  // ---------------------------------------------------------------- configuration
+  function defaultScreen() {
+    return { name: "DELL P2723QE", width_px: 3840, height_px: 2160, width_mm: 597.0,
+             height_mm: 336.0, refresh_hz: 60.0, distance_mm: 1200.0 };
+  }
+  function defaultProtocol() {
+    return { eccentricities_deg: [7.5, 3.75], ring_order: "interleaved", n_positions: 12,
+             revolutions: 2, directions: ["cw", "ccw"], eccentric_ms: 2000, centre_ms: 2000,
+             lead_in_s: 10.0, lead_out_s: 10.0, dot_diameter_deg: 0.35, flash_ms: 100,
+             n_flashes: 96, flash_min_gap_s: 2.0, flash_window_ms: [400, 1600],
+             flash_on_centre_epochs: true, rng_seed: 20261023, response_keys: ["space", "1"],
+             trigger_key: "5", wait_for_trigger: false, quit_key: "escape", tr_s: 2.0,
+             subtr_per_tr: 10 };
+  }
+  const rad = (d) => d * Math.PI / 180, deg = (r) => r * 180 / Math.PI;
+  function mmPerPx(sc) { return [sc.width_mm / sc.width_px, sc.height_mm / sc.height_px]; }
+  function degToPx(sc, dx, dy) {
+    const [mx, my] = mmPerPx(sc);
+    return [sc.distance_mm * Math.tan(rad(dx)) / mx, sc.distance_mm * Math.tan(rad(dy)) / my];
+  }
+  function degToPxSize(sc, sizeDeg) {
+    return 2 * sc.distance_mm * Math.tan(rad(sizeDeg / 2)) / mmPerPx(sc)[0];
+  }
+  function fits(sc, dx, dy, marginMm) {
+    const [x, y] = degToPx(sc, dx, dy), [mx, my] = mmPerPx(sc);
+    return Math.abs(x * mx) <= sc.width_mm / 2 - marginMm && Math.abs(y * my) <= sc.height_mm / 2 - marginMm;
+  }
+  function maxEccentricityDeg(sc) {
+    return { horizontal: deg(Math.atan((sc.width_mm / 2) / sc.distance_mm)),
+             vertical: deg(Math.atan((sc.height_mm / 2) / sc.distance_mm)) };
+  }
+
+  // ---------------------------------------------------------------- schedule
+  function clockPosition(hour, ecc, direction) {
+    const sign = direction === "cw" ? 1.0 : -1.0, th = rad(sign * hour * 30.0);
+    return [ecc * Math.sin(th), ecc * Math.cos(th)];
+  }
+  function epoch(o) {
+    return Object.assign({ x_px: 0.0, y_px: 0.0, flash_onset_s: null }, o);
+  }
+  function buildSchedule(p, sc) {
+    const out = []; let t = 0.0, idx = 0;
+    if (p.lead_in_s > 0) {
+      out.push(epoch({ index: idx, direction: "n/a", revolution: -1, hour: null, clock_pos: null,
+                       ring_deg: 0.0, kind: "centre", onset_s: 0.0, duration_s: p.lead_in_s,
+                       x_deg: 0.0, y_deg: 0.0 }));
+      t += p.lead_in_s; idx++;
+    }
+    const rings = p.eccentricities_deg.slice(); let plan = [];
+    if (p.ring_order === "interleaved") {
+      p.directions.forEach((d, i) => {
+        for (let r = 0; r < p.revolutions * rings.length; r++)
+          plan.push([d, rings[(r + i) % rings.length], Math.floor(r / rings.length)]);
+      });
+    } else if (p.ring_order === "blocked") {
+      for (const ring of rings) for (const d of p.directions)
+        for (let r = 0; r < p.revolutions; r++) plan.push([d, ring, r]);
+    } else throw new Error("ring_order must be 'interleaved' or 'blocked'");
+    for (const [direction, ring, rev] of plan) {
+      for (let h = 0; h < p.n_positions; h++) {
+        const [x, y] = clockPosition(h, ring, direction);
+        for (const [kind, durMs, xx, yy] of [["eccentric", p.eccentric_ms, x, y],
+                                             ["centre", p.centre_ms, 0.0, 0.0]]) {
+          const [px, py] = degToPx(sc, xx, yy);
+          const disp = h === 0 ? 12 : (direction === "cw" ? h : 12 - h);
+          const ecc = kind === "eccentric";
+          out.push(epoch({ index: idx, direction, revolution: rev, hour: ecc ? h : null,
+                           clock_pos: ecc ? disp : null, ring_deg: ecc ? ring : 0.0, kind,
+                           onset_s: t, duration_s: durMs / 1000.0, x_deg: xx, y_deg: yy,
+                           x_px: px, y_px: py }));
+          t += durMs / 1000.0; idx++;
+        }
+      }
+    }
+    if (p.lead_out_s > 0)
+      out.push(epoch({ index: idx, direction: "n/a", revolution: -1, hour: null, clock_pos: null,
+                       ring_deg: 0.0, kind: "centre", onset_s: t, duration_s: p.lead_out_s,
+                       x_deg: 0.0, y_deg: 0.0 }));
+    return out;
+  }
+  function addFlashes(epochs, p) {
+    const rng = new PyRandom(p.rng_seed), [lo, hi] = p.flash_window_ms;
+    if (hi + p.flash_ms > Math.min(p.eccentric_ms, p.centre_ms))
+      throw new Error("flash window must end before the shortest epoch does");
+    const pool = epochs.filter((e) => (p.flash_on_centre_epochs || e.kind === "eccentric") && e.index > 0);
+    rng.shuffle(pool);
+    const chosen = [], onsets = [];
+    for (const e of pool) {
+      if (chosen.length === p.n_flashes) break;
+      const t = e.onset_s + rng.uniform(lo, hi) / 1000.0;
+      if (onsets.every((o) => Math.abs(t - o) >= p.flash_min_gap_s)) {
+        e.flash_onset_s = t; chosen.push(e); onsets.push(t);
+      }
+    }
+    return onsets.sort((a, b) => a - b);
+  }
+  function totalDurationS(p) {
+    const perRev = p.n_positions * (p.eccentric_ms + p.centre_ms);
+    const nRev = p.revolutions * p.eccentricities_deg.length * p.directions.length;
+    return nRev * perRev / 1000.0 + p.lead_in_s + p.lead_out_s;
+  }
+
+  // ---------------------------------------------------------------- DeepMReye labels
+  function gazeTrace(epochs, nVolumes, p, tZero) {
+    tZero = tZero || 0.0;
+    const dt = p.tr_s / p.subtr_per_tr, starts = epochs.map((e) => e.onset_s);
+    const end = epochs[epochs.length - 1].onset_s + epochs[epochs.length - 1].duration_s;
+    const out = [];
+    for (let v = 0; v < nVolumes; v++) {
+      const row = [];
+      for (let s = 0; s < p.subtr_per_tr; s++) {
+        const t = tZero + v * p.tr_s + (s + 0.5) * dt;
+        if (t < starts[0] || t >= end) { row.push([NaN, NaN]); continue; }
+        let lo = 0, hi = starts.length;                     // bisect_right
+        while (lo < hi) { const m = (lo + hi) >> 1; if (t < starts[m]) hi = m; else lo = m + 1; }
+        const e = epochs[lo - 1]; row.push([e.x_deg, e.y_deg]);
+      }
+      out.push(row);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- scoring
+  function scoreResponses(flashOnsets, responseTimes, win) {
+    const [lo, hi] = win || [0.10, 1.20], used = new Set(), rts = [];
+    const order = responseTimes.map((r, i) => [i, r]).sort((a, b) => a[1] - b[1]);
+    for (const onset of flashOnsets.slice().sort((a, b) => a - b)) {
+      for (const [i, r] of order) {
+        if (used.has(i)) continue;
+        if (lo <= r - onset && r - onset <= hi) { used.add(i); rts.push(r - onset); break; }
+      }
+    }
+    rts.sort((a, b) => a - b);
+    const n = flashOnsets.length, r3 = (x) => Math.round(x * 1000) / 1000;
+    return { n_flashes: n, hits: used.size, misses: n - used.size,
+             false_alarms: responseTimes.length - used.size,
+             hit_rate: n ? r3(used.size / n) : null,
+             median_rt_s: rts.length ? r3(rts[Math.floor(rts.length / 2)]) : null,
+             mean_rt_s: rts.length ? r3(rts.reduce((a, b) => a + b, 0) / rts.length) : null };
+  }
+
+  // ---------------------------------------------------------------- serialisation
+  function fmtG(x) { return String(Number(x)); }            // Python's :g for these values
+  // Python's :.3f, which keeps the sign of negative zero ("-0.000"); toFixed drops it
+  function f3(x) { return (Object.is(x, -0) ? "-" : "") + x.toFixed(3); }
+  function eventsTsv(epochs) {
+    const cols = ["onset", "duration", "trial_type", "clock_pos", "ring_deg", "direction", "x_deg", "y_deg"];
+    const rows = [];
+    for (const e of epochs)
+      rows.push([f3(e.onset_s), f3(e.duration_s),
+                 e.kind === "eccentric" ? `ring${fmtG(e.ring_deg)}_${e.direction}` : "centre",
+                 e.clock_pos === null ? "n/a" : String(e.clock_pos), fmtG(e.ring_deg), e.direction,
+                 f3(e.x_deg), f3(e.y_deg)].join("\t"));
+    for (const e of epochs)
+      if (e.flash_onset_s !== null)
+        rows.push([f3(e.flash_onset_s), (0.1).toFixed(3), "target_flash",
+                   e.clock_pos === null ? "n/a" : String(e.clock_pos), fmtG(e.ring_deg), e.direction,
+                   f3(e.x_deg), f3(e.y_deg)].join("\t"));
+    // stable sort on the onset, as Python's list.sort does
+    const keyed = rows.map((r, i) => [parseFloat(r.split("\t")[0]), i, r]);
+    keyed.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return [cols.join("\t")].concat(keyed.map((k) => k[2])).join("\n") + "\n";
+  }
+  function npyFloat32(nested, shape) {
+    let header = `{'descr': '<f4', 'fortran_order': False, 'shape': (${shape.join(", ")}${shape.length === 1 ? "," : ""}), }`;
+    const pad = 64 - ((10 + header.length + 1) % 64);
+    header += " ".repeat(pad % 64) + "\n";
+    const flat = nested.flat(Infinity), body = new Float32Array(flat);
+    const buf = new ArrayBuffer(10 + header.length + body.byteLength), dv = new DataView(buf);
+    const u8 = new Uint8Array(buf);
+    u8.set([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0]);
+    dv.setUint16(8, header.length, true);
+    for (let i = 0; i < header.length; i++) u8[10 + i] = header.charCodeAt(i);
+    new Uint8Array(buf, 10 + header.length).set(new Uint8Array(body.buffer));
+    return buf;
+  }
+
+  // Python's round(): halves go to the even neighbour
+  function pyRound(x) {
+    const f = Math.floor(x), d = x - f;
+    return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1);
+  }
+
+  root.CS = { PyRandom, pyRound, defaultScreen, defaultProtocol, degToPx, degToPxSize, fits,
+              maxEccentricityDeg, mmPerPx, clockPosition, buildSchedule, addFlashes,
+              totalDurationS, gazeTrace, scoreResponses, eventsTsv, npyFloat32 };
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const FIELDS = ["participant", "session", "run", "series", "width_mm", "height_mm", "distance_mm",
+                  "refresh_hz", "rings", "revolutions", "ring_order", "lead_in", "lead_out", "flashes",
+                  "scanner", "trigger_key", "response_keys", "tr", "volumes", "lead_volumes"];
+  const STORE = "gazeCalibrationSettings.v1";
+
+  // ---------------------------------------------------------------- settings
+  function loadSettings() {
+    try {
+      const s = JSON.parse(localStorage.getItem(STORE) || "{}");
+      for (const f of FIELDS) if (f in s) { const el = $(f); if (el.type === "checkbox") el.checked = s[f]; else el.value = s[f]; }
+    } catch (e) { /* storage unavailable: keep defaults */ }
+  }
+  function saveSettings() {
+    try {
+      const s = {}; for (const f of FIELDS) { const el = $(f); s[f] = el.type === "checkbox" ? el.checked : el.value; }
+      localStorage.setItem(STORE, JSON.stringify(s));
+    } catch (e) { /* ignore */ }
+  }
+
+  // Physical pixels of the monitor this window is on. Page zoom changes devicePixelRatio and the
+  // CSS size of the screen in step, so their product stays the true pixel count.
+  function physicalScreen() {
+    const dpr = window.devicePixelRatio || 1;
+    return [Math.round(screen.width * dpr), Math.round(screen.height * dpr), dpr];
+  }
+
+  function readConfig() {
+    const num = (id) => parseFloat($(id).value), int = (id) => parseInt($(id).value, 10);
+    const sc = CS.defaultScreen(), p = CS.defaultProtocol();
+    const [wpx, hpx] = physicalScreen();
+    sc.name = "browser display"; sc.width_px = wpx; sc.height_px = hpx;
+    sc.width_mm = num("width_mm"); sc.height_mm = num("height_mm");
+    sc.distance_mm = num("distance_mm"); sc.refresh_hz = num("refresh_hz");
+    p.eccentricities_deg = $("rings").value.split(",").map((v) => parseFloat(v.trim())).filter((v) => !isNaN(v));
+    p.ring_order = $("ring_order").value;
+    p.revolutions = int("revolutions");
+    p.lead_in_s = num("lead_in"); p.lead_out_s = num("lead_out");
+    p.tr_s = num("tr");
+    p.wait_for_trigger = $("scanner").checked;
+    p.trigger_key = $("trigger_key").value.trim() || "5";
+    p.response_keys = $("response_keys").value.split(",").map((v) => v.trim()).filter(Boolean);
+    // Same rule as the PsychoPy script: an explicit number wins; otherwise a run with a changed
+    // number of revolutions keeps about one flash per 4 s, and the default protocol keeps 96.
+    if ($("flashes").value !== "") p.n_flashes = int("flashes");
+    else if (p.revolutions !== 2) p.n_flashes = Math.max(1, CS.pyRound(CS.totalDurationS(p) / 4));
+    const meta = { participant: $("participant").value.trim() || "TEST", session: $("session").value.trim() || "lab",
+                   run: $("run").value.trim() || "1", series: $("series").value.trim() || null,
+                   volumes: $("volumes").value === "" ? null : int("volumes"),
+                   lead_volumes: $("lead_volumes").value === "" ? 0 : int("lead_volumes") };
+    return { sc, p, meta };
+  }
+
+  function validate(cfg) {
+    const { sc, p } = cfg, bad = [];
+    for (const [k, v] of Object.entries({ width_mm: sc.width_mm, height_mm: sc.height_mm, distance_mm: sc.distance_mm, tr: p.tr_s }))
+      if (!(v > 0)) bad.push(`${k} must be a positive number`);
+    if (!p.eccentricities_deg.length) bad.push("give at least one ring eccentricity");
+    if (!(p.revolutions >= 1)) bad.push("revolutions must be at least 1");
+    if (!(p.lead_in_s >= 0) || !(p.lead_out_s >= 0)) bad.push("lead-in and lead-out must be 0 or more");
+    if (bad.length) return bad.join("; ");
+    const off = CS.buildSchedule(p, sc).filter((e) => !CS.fits(sc, e.x_deg, e.y_deg, 5.0));
+    if (off.length) {
+      const rings = [...new Set(off.map((e) => e.ring_deg))].sort();
+      return `${off.length} target positions fall off this screen (rings ${rings.join(", ")} deg). ` +
+             `Maximum vertical eccentricity here is ${CS.maxEccentricityDeg(sc).vertical.toFixed(2)} deg. ` +
+             "Lower the rings or the distance, or check the screen size.";
+    }
+    return "";
+  }
+
+  function refreshInfo() {
+    const cfg = readConfig(), { sc, p } = cfg, [wpx, hpx, dpr] = physicalScreen();
+    const me = CS.maxEccentricityDeg(sc);
+    $("screenInfo").innerHTML = `This display: <b>${wpx} × ${hpx}</b> physical pixels` +
+      (dpr !== 1 ? ` (${screen.width} × ${screen.height} at ${Math.round(dpr * 100)} % scaling)` : "") +
+      `. Largest eccentricity that fits: <b>${me.horizontal.toFixed(2)}°</b> horizontal, ` +
+      `<b>${me.vertical.toFixed(2)}°</b> vertical. Dot: ${CS.degToPxSize(sc, p.dot_diameter_deg).toFixed(1)} px.`;
+    const dur = CS.totalDurationS(p);
+    $("protoInfo").innerHTML = isFinite(dur) ?
+      `Run length <b>${dur.toFixed(0)} s</b> = <b>${(dur / p.tr_s).toFixed(1)} volumes</b> at TR ${p.tr_s} s · ` +
+      `${p.n_flashes} red flashes` : "";
+    const err = validate(cfg);
+    $("startErr").textContent = err;
+    $("start").disabled = $("startWin").disabled = !!err;
+  }
+
+  // ---------------------------------------------------------------- downloads
+  let lastFiles = [];
+  function download(name, data, type) {
+    const blob = data instanceof Blob ? data : new Blob([data], { type });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  function saveAll() { lastFiles.forEach((f, i) => setTimeout(() => download(f.name, f.data, f.type), i * 400)); }
+
+  // ---------------------------------------------------------------- run
+  async function startRun(fullscreen) {
+    saveSettings();
+    const cfg = readConfig(), err = validate(cfg);
+    if (err) { $("startErr").textContent = err; return; }
+    const { sc, p, meta } = cfg;
+    const stage = $("stage"), cv = $("cv"), msg = $("msg");
+    if (fullscreen) {
+      try { await document.documentElement.requestFullscreen({ navigationUI: "hide" }); }
+      catch (e) { $("startErr").textContent = "The browser refused full screen: " + e.message; return; }
+    }
+    $("setup").style.display = "none";
+    // In full screen the canvas covers the whole display; target positions use the display's
+    // physical pixel pitch either way, so a test in a window shows the true size on screen.
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const dpr = window.devicePixelRatio || 1;
+    stage.style.display = "block";
+    cv.width = Math.round(window.innerWidth * dpr); cv.height = Math.round(window.innerHeight * dpr);
+    const ctx = cv.getContext("2d", { alpha: false });
+    if (fullscreen && (Math.abs(cv.width - sc.width_px) > 2 || Math.abs(cv.height - sc.height_px) > 2))
+      console.warn(`full-screen canvas is ${cv.width}x${cv.height}, display ${sc.width_px}x${sc.height_px}`);
+
+    const epochs = CS.buildSchedule(p, sc), flashOnsets = CS.addFlashes(epochs, p);
+    const duration = CS.totalDurationS(p), dotR = CS.degToPxSize(sc, p.dot_diameter_deg) / 2;
+    const now = new Date(), pad2 = (n) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+    const base = `sub-${meta.participant}_ses-${meta.session}_run-${meta.run}_${stamp}`;
+    const logRows = [], log = (t, ev, kw) => logRows.push(Object.assign({ t_s: Math.round(t * 1e4) / 1e4, event: ev }, kw || {}));
+
+    // instructions, then wait for space or the trigger
+    msg.innerHTML = "Look straight at the dot wherever it appears.<br><br>" +
+      "Press the response key every time it briefly turns red.<br><br>" +
+      (p.wait_for_trigger ? "Waiting for the scanner trigger…" : "Press space to begin.");
+    msg.style.display = "flex";
+    const keyName = (e) => (e.key === " " ? "space" : e.key === "Escape" ? "escape" : e.key.toLowerCase());
+    const startKey = p.wait_for_trigger ? p.trigger_key.toLowerCase() : "space";
+    const t0 = await new Promise((resolve) => {
+      function onKey(e) {
+        const k = keyName(e);
+        if (k === startKey || k === "escape") { window.removeEventListener("keydown", onKey, true); e.preventDefault(); resolve(k === "escape" ? null : e.timeStamp); }
+      }
+      window.addEventListener("keydown", onKey, true);
+    });
+    if (t0 === null) { finish(true, true); return; }
+    msg.style.display = "none";
+    log(0.0, "run_start", { detail: p.wait_for_trigger ? "trigger" : "keypress" });
+
+    // keys, timed against the same clock as the frames (event.timeStamp and rAF share
+    // performance.now's origin)
+    const responses = [], respKeys = p.response_keys.map((k) => k.toLowerCase());
+    let aborted = false, abortReason = null;
+    function onKey(e) {
+      const k = keyName(e);
+      if (k === "escape") { aborted = true; abortReason = "escape"; e.preventDefault(); return; }
+      if (e.repeat) return;
+      if (respKeys.includes(k)) { const t = (e.timeStamp - t0) / 1000; responses.push(t); log(t, "response", { key: k }); e.preventDefault(); }
+      else if (p.wait_for_trigger && k === startKey) log((e.timeStamp - t0) / 1000, "trigger");
+    }
+    window.addEventListener("keydown", onKey, true);
+    function onFs() { if (fullscreen && !document.fullscreenElement) { aborted = true; abortReason = abortReason || "left full screen"; } }
+    document.addEventListener("fullscreenchange", onFs);
+    function onVis() { if (document.hidden) log((performance.now() - t0) / 1000, "page_hidden"); }
+    document.addEventListener("visibilitychange", onVis);
+
+    const shown = new Set(), flashLogged = new Set(), frameTimes = [];
+    let ei = 0, nFrames = 0;
+    const cx = cv.width / 2, cy = cv.height / 2;
+    await new Promise((resolve) => {
+      function frame(ts) {
+        const t = (ts - t0) / 1000;
+        if (aborted || t >= duration) { resolve(); return; }
+        while (ei + 1 < epochs.length && t >= epochs[ei + 1].onset_s) ei++;
+        const e = epochs[ei];
+        const isFlash = e.flash_onset_s !== null && e.flash_onset_s <= t && t < e.flash_onset_s + p.flash_ms / 1000;
+        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.fillStyle = isFlash ? "#ff0000" : "#ffffff";
+        ctx.beginPath(); ctx.arc(cx + e.x_px, cy - e.y_px, dotR, 0, 2 * Math.PI); ctx.fill();
+        nFrames++; frameTimes.push(ts);
+        // rAF's timestamp is the start of the frame being drawn; the drawing reaches the screen
+        // at the next refresh, so these onsets are the browser's best estimate, not a photodiode.
+        if (!shown.has(e.index)) {
+          shown.add(e.index);
+          log(t, "epoch_onset", { epoch: e.index, kind: e.kind, direction: e.direction, revolution: e.revolution,
+              clock_pos: e.clock_pos, ring_deg: e.ring_deg, x_deg: Math.round(e.x_deg * 1000) / 1000,
+              y_deg: Math.round(e.y_deg * 1000) / 1000, x_px: Math.round(e.x_px * 10) / 10,
+              y_px: Math.round(e.y_px * 10) / 10, intended_onset_s: Math.round(e.onset_s * 1e4) / 1e4 });
+        }
+        if (isFlash && !flashLogged.has(e.index)) {
+          flashLogged.add(e.index);
+          log(t, "flash_onset", { epoch: e.index, clock_pos: e.clock_pos, intended_onset_s: Math.round(e.flash_onset_s * 1e4) / 1e4 });
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    });
+    window.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("fullscreenchange", onFs);
+    document.removeEventListener("visibilitychange", onVis);
+    const tEnd = (performance.now() - t0) / 1000;
+    log(tEnd, "run_end", { aborted, frames: nFrames, detail: abortReason || "" });
+
+    // ------------------------------------------------------------ scoring
+    const summary = CS.scoreResponses(flashOnsets, responses);
+    const iv = []; for (let i = 6; i < frameTimes.length; i++) iv.push((frameTimes[i] - frameTimes[i - 1]) / 1000);
+    iv.sort((a, b) => a - b);
+    const r2 = (x) => Math.round(x * 100) / 100, nominal = 1 / sc.refresh_hz;
+    Object.assign(summary, {
+      frames_drawn: nFrames, expected_frames_at_nominal_hz: Math.round(duration * sc.refresh_hz),
+      effective_refresh_hz: tEnd ? r2(nFrames / tEnd) : null, run_duration_s: Math.round(tEnd * 1000) / 1000,
+      aborted, abort_reason: abortReason,
+      frame_interval_ms: iv.length ? { median: r2(1000 * iv[Math.floor(iv.length / 2)]),
+        p95: r2(1000 * iv[Math.floor(0.95 * iv.length)]), max: r2(1000 * iv[iv.length - 1]) } : null,
+      // same criterion as PsychoPy: an interval over 1.2 x the nominal frame counts as dropped
+      dropped_frames: iv.filter((x) => x > 1.2 * nominal).length });
+    const lag = logRows.filter((r) => r.event === "epoch_onset").map((r) => r.t_s - r.intended_onset_s);
+    const steady = (lag.length > 1 ? lag.slice(1) : lag.slice()).sort((a, b) => a - b);
+    summary.onset_lag_ms = lag.length ? { median: r2(1000 * steady[Math.floor(steady.length / 2)]),
+      p95: r2(1000 * steady[Math.floor(0.95 * (steady.length - 1))]), max: r2(1000 * steady[steady.length - 1]),
+      first_epoch: r2(1000 * lag[0]) } : null;
+
+    // ------------------------------------------------------------ outputs
+    const cols = ["t_s", "event", "epoch", "kind", "direction", "revolution", "clock_pos", "ring_deg",
+                  "x_deg", "y_deg", "x_px", "y_px", "intended_onset_s", "key", "aborted", "frames", "detail"];
+    const cell = (v) => (v === undefined || v === null ? "n/a" : typeof v === "boolean" ? (v ? "True" : "False") : String(v));
+    const logTsv = [cols.join("\t")].concat(logRows.map((r) => cols.map((c) => cell(r[c])).join("\t"))).join("\n") + "\n";
+
+    const nSched = Math.ceil(duration / p.tr_s), nanRow = () => Array.from({ length: p.subtr_per_tr }, () => [NaN, NaN]);
+    let labels = Array.from({ length: meta.lead_volumes }, nanRow).concat(CS.gazeTrace(epochs, nSched, p));
+    const nVol = meta.volumes || labels.length;
+    while (labels.length < nVol) labels.push(nanRow());
+    labels = labels.slice(0, nVol);
+    const npy = CS.npyFloat32(labels, [nVol, p.subtr_per_tr, 2]);
+
+    const me = CS.maxEccentricityDeg(sc), ringMm = {};
+    for (const e of p.eccentricities_deg) ringMm[`${e} deg`] = sc.distance_mm * Math.tan(e * Math.PI / 180);
+    const config = {
+      screen: sc, protocol: p,
+      derived: { total_duration_s: duration, n_volumes_at_tr: duration / p.tr_s, n_epochs: epochs.length,
+                 ring_radius_mm: ringMm, dot_diameter_px: 2 * dotR, max_eccentricity_deg: me },
+      participant: meta.participant, session: meta.session, run: meta.run, started: stamp,
+      browser_window: { canvas_px: [cv.width, cv.height], device_pixel_ratio: dpr, fullscreen,
+                        mm_per_px: CS.mmPerPx(sc), user_agent: navigator.userAgent,
+                        timing: "requestAnimationFrame timestamps and keydown event.timeStamp, one performance.now() clock" },
+      performance: summary,
+      gaze_labels: { file: `${base}_gazelabels.npy`, shape: [nVol, p.subtr_per_tr, 2], volumes: nVol,
+        lead_volumes_nan: meta.lead_volumes, tr_s: p.tr_s, units: "degrees of visual angle at the eye",
+        origin: "screen centre = (0, 0)",
+        axes: "index 0 = horizontal, positive right; index 1 = vertical, positive UP",
+        time_zero: p.wait_for_trigger ? "trigger" : "experimenter keypress",
+        sampling: "centre of each sub-TR bin; row i is series volume i",
+        nan_meaning: "no scheduled gaze position for that bin (before or after the run)",
+        note: "DeepMReye's own calibration loader flips the vertical axis for its screen; check the sign against this convention before fine-tuning.",
+        scanner_series: meta.series } };
+
+    lastFiles = [
+      { name: `${base}_log.tsv`, data: logTsv, type: "text/tab-separated-values" },
+      { name: `${base}_events.tsv`, data: CS.eventsTsv(epochs), type: "text/tab-separated-values" },
+      { name: `${base}_config.json`, data: JSON.stringify(config, null, 2), type: "application/json" },
+      { name: `${base}_gazelabels.npy`, data: new Blob([npy], { type: "application/octet-stream" }) } ];
+    try { localStorage.setItem("gazeCalibrationLastRun", JSON.stringify({ base, summary })); } catch (e) { /* ignore */ }
+    window.__lastRun = { base, summary, files: lastFiles };          // for automated tests
+    finish(false, aborted, summary);
+  }
+
+  function finish(cancelled, aborted, summary) {
+    $("stage").style.display = "none"; $("msg").style.display = "none";
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    $("setup").style.display = "block";
+    if (cancelled) return;
+    $("results").style.display = "block";
+    $("savedNote").innerHTML = (aborted ? "<span class='err'>The run was aborted.</span> " : "") +
+      "The four files were saved to this browser's download folder. If the browser blocked some of them, " +
+      "use the button below.";
+    $("fileList").innerHTML = lastFiles.map((f) => `<li><code>${f.name}</code></li>`).join("");
+    $("summary").textContent = JSON.stringify(summary, null, 2);
+    saveAll();
+    $("results").scrollIntoView();
+  }
+
+  // ---------------------------------------------------------------- wire up
+  loadSettings();
+  for (const f of FIELDS) $(f).addEventListener("input", refreshInfo);
+  window.addEventListener("resize", refreshInfo);
+  $("start").addEventListener("click", () => startRun(true));
+  $("startWin").addEventListener("click", () => startRun(false));
+  $("saveAll").addEventListener("click", saveAll);
+  refreshInfo();
+})();
+</script>
+</body>
+</html>

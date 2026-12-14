@@ -54,6 +54,38 @@ $PP = "C:\Program Files\PsychoPy\python.exe"
 **Run `test_calib_schedule.py` before every session.** It takes under a second and catches a
 mis-set eccentricity, viewing distance or screen specification before a participant is in the bore.
 
+## Running in a browser
+
+`docs/run.html` is the same run as a single web page, with no installation:
+
+- **Online:** <https://markwgreenlee.github.io/gaze-calibration/run.html>
+- **Offline:** double-click `docs/run.html` in a copy of this repository. It needs no internet
+  connection, so it also works on a stimulus computer that is not networked.
+
+Enter the participant, the visible screen size in mm and the eye-to-screen distance, then choose
+**Start full screen** (or **Test in this window** for a desk check). Without the scanner option the
+run starts with space; with it, on the trigger key (default `5`). Esc aborts. Settings are
+remembered in that browser.
+
+It builds exactly the same schedule as the Python version: the same targets, the same red flashes
+(it reproduces Python's random-number generator) and the same timing. At the end it saves the same
+four files to the browser's download folder: `_log.tsv`, `_events.tsv`, `_config.json` and
+`_gazelabels.npy`. `test_run_html.py` checks the page against `calib_schedule.py` (it needs
+[Node.js](https://nodejs.org)).
+
+Differences from the PsychoPy run:
+
+- **Timing** comes from the browser: frame times from `requestAnimationFrame`, key times from the
+  keyboard events, both on one clock. That is accurate to about a frame, which is plenty at 2 s per
+  target, but it is not PsychoPy's flip-synchronised timing. Use a current Chrome or Edge, close
+  other tabs, and check `dropped_frames` and `onset_lag_ms` after a test run on the stimulus
+  computer.
+- **Screen pixels** are read from the browser (screen size × device pixel ratio), so Windows
+  display scaling and page zoom are taken into account. The physical size and distance must still
+  be entered by hand.
+- **The trigger** must arrive as a key press, as for PsychoPy. Click once on the page before the
+  run so it has keyboard focus.
+
 ## Screen geometry
 
 Target positions are computed with `tan()` from the measured panel geometry, not from PsychoPy's
@@ -230,6 +262,10 @@ both rings, schedule shape and timing, two-ring interleaving (equal visits, equa
 blocked ordering separating the rings in time), the fixation brackets, flash placement, response
 scoring, the gaze-label array, and a random-responder control confirming the detection task can
 discriminate attention.
+
+`test_run_html.py` runs the schedule code inside `docs/run.html` under Node.js and checks that it
+reproduces `calib_schedule.py` exactly, for several protocols and screens: every epoch, the
+red-flash onsets, the events file, the gaze labels (as saved, in float32) and the scoring.
 
 ## Licence
 

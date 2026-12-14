@@ -114,6 +114,17 @@ Python is first on your PATH:</p>
 <pre><code>$PP = "C:\Program Files\PsychoPy\python.exe"
 &amp; $PP neck_vib_calibration.py --participant P01 --session lab</code></pre>
 
+<h2>Running it in a browser</h2>
+
+<p><a href="run.html"><b>Open the browser version</b></a> — the same run as a single web page, with
+no installation. It builds exactly the same targets, red flashes and timing as the PsychoPy script
+and saves the same four files (timing log, events file, configuration and DeepMReye gaze labels) to
+the browser's download folder. Save the page with the repository and it also runs offline.</p>
+
+<p class="note">Browser timing is accurate to about one frame, which is ample at 2 s per target,
+but it is not PsychoPy's flip-synchronised timing. Run a test on the stimulus computer and check
+<code>dropped_frames</code> and <code>onset_lag_ms</code> in the summary before scanning.</p>
+
 <h2>What comes out</h2>
 
 <table>
