@@ -86,6 +86,17 @@ Differences from the PsychoPy run:
 - **The trigger** must arrive as a key press, as for PsychoPy. Click once on the page before the
   run so it has keyboard focus.
 
+## Running in Psychtoolbox (MATLAB or Octave)
+
+`ptb/neck_vib_calibration_ptb.m` is the same run in [Psychtoolbox-3](https://psychtoolbox.org):
+the same targets, red flashes, timing and output files. Every change on screen is a
+`Screen('Flip')` scheduled for its due time, and the log holds Psychtoolbox's stimulus-onset
+timestamps. Setup, licensing and how to test it away from the scanner are in
+[`ptb/README.md`](ptb/README.md).
+
+`test_ptb.py` checks it against `calib_schedule.py` and runs it against a simulated Psychtoolbox
+(needs GNU Octave or MATLAB, no screen).
+
 ## Screen geometry
 
 Target positions are computed with `tan()` from the measured panel geometry, not from PsychoPy's
