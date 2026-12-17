@@ -57,6 +57,13 @@ neck_vib_calibration_ptb('Participant','P01','Session','scanner','Scanner',true,
   keypad). Responses: `1` or space. Esc aborts; the files are still written.
 - `ScreenMM` and `DistanceMM` define the visual angles. The script refuses to start if a target
   would fall off the screen and prints the largest eccentricity that fits.
+- `TargetDuration` (s, default 2) sets the time on each target and on the centre between targets;
+  `LatencyMS` (default `[250 500]`) is the saccade-latency window. As in the Python version, the
+  gaze labels keep the previous position before the minimum, are NaN between the two, and take
+  the new position from the maximum on; red flashes start after the maximum. Example:
+  `...,'TargetDuration',1,'LatencyMS',[250 500]`.
+- `'Recentre',false` steps the dot directly from one clock position to the next instead of
+  returning to the centre between targets, halving the target part of the run.
 - All options are listed in `help neck_vib_calibration_ptb`.
 - Outputs go to `./logs`: `sub-<P>_ses-<S>_run-<R>_<date-time>_` + `log.tsv`, `events.tsv`,
   `config.json`, `gazelabels.npy`.

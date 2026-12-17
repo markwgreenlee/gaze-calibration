@@ -67,10 +67,22 @@ class Protocol:
     n_positions: int = 12              # hour-hand positions on a virtual clock
     revolutions: int = 2               # per ring, per direction
     directions: tuple = ("cw", "ccw")  # order of travel
-    # One TR each, so every volume falls entirely on a target or entirely on central fixation and
-    # no training label is a within-volume mixture. A position therefore costs 2 TRs.
+    # Target duration: how long the dot stays on each clock position, and on the centre between
+    # positions. Set both with set_target_duration() (--target-duration, "Target duration" in the
+    # browser). At the default 2000 ms each epoch is one TR, so every volume falls on a single gaze
+    # position; at other durations a volume can hold two positions, which the sub-TR labels
+    # represent sample by sample. A position costs 2 x target duration.
     eccentric_ms: int = 2000
     centre_ms: int = 2000
+    # Saccade latency, in ms after each jump of the dot. Before the lower bound the eye is assumed
+    # still on the previous position, after the upper bound on the new one; in between the gaze
+    # label is NaN, so DeepMReye is trained only on settled fixation (see gaze_trace).
+    saccade_latency_ms: tuple = (250, 500)
+    # True: the dot returns to the centre for one target duration between clock positions.
+    # False: it steps directly from one clock position to the next (cw or ccw), with no centre
+    # epochs between targets, which halves the target part of the run. The lead-in and lead-out
+    # fixation stay at the centre either way.
+    recentre: bool = True
     # Central fixation before the first target and after the last one, so the discarded dummy
     # volumes and the BOLD baseline are not spent on a moving target. Set both to 0 for a quick
     # lab check without the baseline; the scanner runs keep 10 s.
@@ -81,9 +93,12 @@ class Protocol:
     flash_ms: int = 100
     n_flashes: int = 96                # one per ~4 s, the rate agreed for the single-ring run
     flash_min_gap_s: float = 2.0
-    # Flash onset within an epoch: late enough that a saccade has landed, early enough that the
-    # flash ends well before the epoch does. The wide window keeps the timing unpredictable.
-    flash_window_ms: tuple = (400, 1600)
+    # Flash onset within an epoch. None (the default) derives it from the timing: from the upper
+    # saccade latency, so the saccade has landed, to flash_end_margin_ms + flash_ms before the
+    # epoch ends; 500-1700 ms at 2 s targets, 500-700 ms at 1 s, 500-3700 ms at 4 s. Give an
+    # explicit (lo, hi) in ms to override. See flash_window().
+    flash_window_ms: tuple | None = None
+    flash_end_margin_ms: int = 200
     flash_on_centre_epochs: bool = True
     rng_seed: int = 20261023
     # response / sync
@@ -114,6 +129,38 @@ class Epoch:
     flash_onset_s: float | None = None   # absolute time of the red flash, if this epoch carries one
 
 
+# --------------------------------------------------------------------------- timing
+def set_target_duration(proto: Protocol, seconds: float) -> None:
+    """Set the target duration: eccentric and centre epochs both last this long."""
+    ms = int(round(seconds * 1000))
+    proto.eccentric_ms = proto.centre_ms = ms
+
+
+def flash_window(proto: Protocol) -> tuple:
+    """(lo, hi) in ms after epoch onset within which a red flash may start."""
+    if proto.flash_window_ms is not None:
+        return tuple(proto.flash_window_ms)
+    shortest = min(proto.eccentric_ms, proto.centre_ms)
+    return (proto.saccade_latency_ms[1], shortest - proto.flash_ms - proto.flash_end_margin_ms)
+
+
+def check_timing(proto: Protocol) -> None:
+    """Raise ValueError, naming the problem, if target duration and latency do not fit together."""
+    lat_lo, lat_hi = proto.saccade_latency_ms
+    shortest = min(proto.eccentric_ms, proto.centre_ms)
+    if not 0 <= lat_lo <= lat_hi:
+        raise ValueError(f"saccade latency must satisfy 0 <= min <= max, got {lat_lo}-{lat_hi} ms")
+    if lat_hi >= shortest:
+        raise ValueError(f"maximum saccade latency ({lat_hi} ms) must be shorter than the target "
+                         f"duration ({shortest} ms), or no epoch would hold a settled fixation")
+    lo, hi = flash_window(proto)
+    if lo > hi or hi + proto.flash_ms > shortest:
+        raise ValueError(
+            f"no room for a red flash: it must start after {lo} ms and end "
+            f"{proto.flash_end_margin_ms} ms before a {shortest} ms target ends. "
+            "Lengthen the target duration or shorten the saccade latency.")
+
+
 # --------------------------------------------------------------------------- schedule
 def clock_position(hour: int, eccentricity_deg: float, direction: str) -> tuple[float, float]:
     """Hour-hand position on a virtual clock: hour 0 = twelve o'clock = straight up.
@@ -128,7 +175,7 @@ def clock_position(hour: int, eccentricity_deg: float, direction: str) -> tuple[
 
 
 def build_schedule(proto: Protocol, screen: Screen) -> list[Epoch]:
-    """Alternating eccentric/centre epochs, two revolutions per direction."""
+    """Eccentric epochs, each followed by a centre epoch when proto.recentre is True."""
     epochs: list[Epoch] = []
     t = 0.0
     idx = 0
@@ -156,8 +203,10 @@ def build_schedule(proto: Protocol, screen: Screen) -> list[Epoch]:
     for direction, ring, rev in plan:
         for h in range(proto.n_positions):
             x, y = clock_position(h, ring, direction)
-            for kind, dur_ms, (xx, yy) in (("eccentric", proto.eccentric_ms, (x, y)),
-                                           ("centre", proto.centre_ms, (0.0, 0.0))):
+            steps = [("eccentric", proto.eccentric_ms, (x, y))]
+            if proto.recentre:
+                steps.append(("centre", proto.centre_ms, (0.0, 0.0)))
+            for kind, dur_ms, (xx, yy) in steps:
                 px, py = screen.deg_to_px(xx, yy)
                 disp = 12 if h == 0 else (h if direction == "cw" else 12 - h)
                 epochs.append(Epoch(index=idx, direction=direction, revolution=rev,
@@ -178,14 +227,13 @@ def build_schedule(proto: Protocol, screen: Screen) -> list[Epoch]:
 def add_flashes(epochs: list[Epoch], proto: Protocol) -> list[float]:
     """Assign red-flash onsets to a random subset of epochs, respecting a minimum gap.
 
-    The flash is placed between flash_window_ms after epoch onset, i.e. after a saccade to a new
-    target would have landed, and it always ends before the epoch does.
+    The flash starts inside flash_window(proto) after epoch onset, i.e. after a saccade to a new
+    target has landed (upper saccade latency), and it always ends before the epoch does.
     """
     import random
+    check_timing(proto)
     rng = random.Random(proto.rng_seed)
-    lo, hi = proto.flash_window_ms
-    assert hi + proto.flash_ms <= min(proto.eccentric_ms, proto.centre_ms), \
-        "flash window must end before the shortest epoch does"
+    lo, hi = flash_window(proto)
     pool = [e for e in epochs
             if (proto.flash_on_centre_epochs or e.kind == "eccentric") and e.index > 0]
     rng.shuffle(pool)
@@ -203,7 +251,8 @@ def add_flashes(epochs: list[Epoch], proto: Protocol) -> list[float]:
 
 
 def total_duration_s(proto: Protocol) -> float:
-    per_revolution = proto.n_positions * (proto.eccentric_ms + proto.centre_ms)
+    per_revolution = proto.n_positions * (proto.eccentric_ms
+                                          + (proto.centre_ms if proto.recentre else 0))
     n_revolutions = proto.revolutions * len(proto.eccentricities_deg) * len(proto.directions)
     return n_revolutions * per_revolution / 1000.0 + proto.lead_in_s + proto.lead_out_s
 
@@ -215,8 +264,17 @@ def gaze_trace(epochs: list[Epoch], n_volumes: int, proto: Protocol, t_zero_s: f
     Returns a nested list shaped (n_volumes, subtr_per_tr, 2) holding (x_deg, y_deg), the format
     DeepMReye expects for fine-tuning labels. Samples are taken at the centre of each sub-TR bin;
     a bin whose centre falls outside the schedule is filled with NaN so it can be dropped.
+
+    Saccade latency: after the dot jumps to a new position, a sample earlier than
+    saccade_latency_ms[0] is labelled with the previous position (the eye has not left it yet), a
+    sample between the two bounds is NaN (the eye is in flight or its landing time is uncertain),
+    and from saccade_latency_ms[1] on the sample carries the new position. An epoch that does not
+    move the dot (centre after the lead-in's centre) needs no correction.
     """
     import bisect
+    nan = [float("nan"), float("nan")]
+    lat_lo, lat_hi = proto.saccade_latency_ms
+    eps = 1e-6          # ms; keeps a bin centre that lands exactly on a bound on the later side
     dt = proto.tr_s / proto.subtr_per_tr
     starts = [e.onset_s for e in epochs]
     end = epochs[-1].onset_s + epochs[-1].duration_s
@@ -226,12 +284,34 @@ def gaze_trace(epochs: list[Epoch], n_volumes: int, proto: Protocol, t_zero_s: f
         for s in range(proto.subtr_per_tr):
             t = t_zero_s + v * proto.tr_s + (s + 0.5) * dt
             if t < starts[0] or t >= end:
-                row.append([float("nan"), float("nan")])
+                row.append(list(nan))
                 continue
-            e = epochs[bisect.bisect_right(starts, t) - 1]
+            i = bisect.bisect_right(starts, t) - 1
+            e = epochs[i]
+            if i > 0:
+                prev = epochs[i - 1]
+                since_ms = (t - e.onset_s) * 1000.0
+                if (prev.x_deg, prev.y_deg) != (e.x_deg, e.y_deg):
+                    if since_ms + eps < lat_lo:
+                        row.append([prev.x_deg, prev.y_deg])
+                        continue
+                    if since_ms + eps < lat_hi:
+                        row.append(list(nan))
+                        continue
             row.append([e.x_deg, e.y_deg])
         out.append(row)
     return out
+
+
+def label_convention(proto: Protocol) -> dict:
+    """How the label array treats saccade latency, for the gaze_labels block of the config."""
+    lo, hi = proto.saccade_latency_ms
+    return {"saccade_latency_ms": [lo, hi],
+            "latency_rule": (f"after each jump of the dot: samples < {lo} ms carry the previous "
+                             f"position, {lo}-{hi} ms are NaN, >= {hi} ms carry the new one"),
+            "nan_meaning": ("no scheduled gaze position for that bin (before or after the run), "
+                            "or the bin falls in the saccade-latency window after a jump; "
+                            "drop NaN samples when fine-tuning")}
 
 
 # --------------------------------------------------------------------------- scoring
@@ -266,12 +346,14 @@ def score_responses(flash_onsets: list[float], response_times: list[float],
 # --------------------------------------------------------------------------- serialisation
 def config_header(proto: Protocol, screen: Screen, extra: dict | None = None) -> dict:
     n_epochs = (proto.revolutions * len(proto.eccentricities_deg) * len(proto.directions)
-                * proto.n_positions * 2
+                * proto.n_positions * (2 if proto.recentre else 1)
                 + (proto.lead_in_s > 0) + (proto.lead_out_s > 0))
     head = {"screen": asdict(screen), "protocol": asdict(proto),
             "derived": {"total_duration_s": total_duration_s(proto),
                         "n_volumes_at_tr": total_duration_s(proto) / proto.tr_s,
                         "n_epochs": n_epochs,
+                        "target_duration_s": proto.eccentric_ms / 1000.0,
+                        "flash_window_ms": list(flash_window(proto)),
                         "ring_radius_mm": {f"{e} deg": screen.distance_mm
                                            * math.tan(math.radians(e))
                                            for e in proto.eccentricities_deg},

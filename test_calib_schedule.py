@@ -114,7 +114,9 @@ def test_flashes():
     onsets = cs.add_flashes(ep, p)
     assert len(onsets) == p.n_flashes
     assert all(b - a >= p.flash_min_gap_s - 1e-9 for a, b in zip(onsets, onsets[1:]))
-    lo, hi = p.flash_window_ms
+    lo, hi = cs.flash_window(p)
+    # derived from the timing: after the upper saccade latency, ending 200 ms before the epoch
+    assert (lo, hi) == (500, 1700)
     for e in ep:
         if e.flash_onset_s is None:
             continue
@@ -147,7 +149,8 @@ def test_scoring():
 
 
 def test_gaze_labels():
-    p, s = cs.Protocol(), cs.Screen()
+    """Label geometry and alignment, with the saccade-latency correction switched off."""
+    p, s = cs.Protocol(saccade_latency_ms=(0, 0)), cs.Screen()
     ep = cs.build_schedule(p, s)
     n_vol = int(cs.total_duration_s(p) / p.tr_s)
     lab = cs.gaze_trace(ep, n_vol, p)
@@ -175,6 +178,128 @@ def test_gaze_labels():
     # labels follow a shifted trigger
     shifted = cs.gaze_trace(ep, n_vol, p, t_zero_s=-10.0)
     assert math.isnan(shifted[0][0][0]), "samples before the run start must be NaN"
+
+
+def test_saccade_latency_labels():
+    """After each jump: previous position before 250 ms, NaN to 500 ms, the new one after."""
+    p, s = cs.Protocol(), cs.Screen()
+    assert p.saccade_latency_ms == (250, 500)
+    ep = cs.build_schedule(p, s)
+    n_vol = int(cs.total_duration_s(p) / p.tr_s)
+    lab = cs.gaze_trace(ep, n_vol, p)
+    isnan = lambda v: math.isnan(v[0])
+    n_lead = int(p.lead_in_s / p.tr_s)
+    # the lead-in has no jump in it: all centre, nothing masked
+    assert all(not isnan(v) and math.hypot(*v) == 0.0 for row in lab[:n_lead] for v in row)
+    # first target volume, 200 ms bins centred at 100, 300, 500 ... ms after the jump:
+    # 100 ms still at centre, 300 ms NaN, 500 ms on and after at twelve o'clock
+    row = lab[n_lead]
+    assert math.hypot(*row[0]) == 0.0
+    assert isnan(row[1])
+    top = max(p.eccentricities_deg)
+    assert all(abs(x) < 1e-12 and abs(y - top) < 1e-12 for x, y in row[2:])
+    # the return to centre is corrected the same way: target, NaN, centre
+    row = lab[n_lead + 1]
+    assert abs(row[0][1] - top) < 1e-12 and isnan(row[1])
+    assert all(math.hypot(*v) == 0.0 for v in row[2:])
+    # every jump (192: 96 targets out and back) costs exactly one NaN bin, and the last centre ->
+    # lead-out centre is no jump
+    assert sum(isnan(v) for row in lab for v in row) == 192
+    # a wider window masks more bins: 200-600 ms covers the bins centred at 300 and 500 ms
+    wide = cs.gaze_trace(ep, n_vol, cs.Protocol(saccade_latency_ms=(200, 600)))
+    assert sum(isnan(v) for row in wide for v in row) == 2 * 192
+    assert not isnan(wide[n_lead][0]) and isnan(wide[n_lead][1]) and isnan(wide[n_lead][2])
+    # the masked bins are the only difference from the uncorrected labels, apart from the bins
+    # before the lower bound, which keep the previous position
+    raw = cs.gaze_trace(ep, n_vol, cs.Protocol(saccade_latency_ms=(0, 0)))
+    assert not any(isnan(v) for row in raw for v in row)
+    for a, b in zip(lab, raw):
+        for va, vb in zip(a[2:], b[2:]):
+            assert va == vb
+    assert cs.label_convention(p)["saccade_latency_ms"] == [250, 500]
+
+
+def test_target_duration():
+    s = cs.Screen()
+    for sec, total in ((1.0, 212.0), (2.0, 404.0), (4.0, 788.0)):
+        p = cs.Protocol()
+        cs.set_target_duration(p, sec)
+        assert p.eccentric_ms == p.centre_ms == int(sec * 1000)
+        assert abs(cs.total_duration_s(p) - total) < 1e-9
+        ep = cs.build_schedule(p, s)
+        assert len(ep) == 194
+        assert all(abs(e.duration_s - sec) < 1e-9 for e in ep[1:-1])
+        p.n_flashes = round(total / 4)
+        onsets = cs.add_flashes(ep, p)
+        lo, hi = cs.flash_window(p)
+        assert lo == 500 and hi == sec * 1000 - 300
+        assert all(b - a >= p.flash_min_gap_s - 1e-9 for a, b in zip(onsets, onsets[1:]))
+        for e in ep:
+            if e.flash_onset_s is not None:
+                into = (e.flash_onset_s - e.onset_s) * 1000
+                assert lo - 1e-6 <= into <= hi + 1e-6
+        # labels at TR 2 s: with 1 s targets a volume holds a target and the centre
+        lab = cs.gaze_trace(ep, int(total / p.tr_s), p)
+        n_jumps = 192
+        nan_bins = sum(math.isnan(v[0]) for row in lab for v in row)
+        assert nan_bins == n_jumps, (sec, nan_bins)
+    # 1 s targets: volume 5 = twelve o'clock for 1 s, then centre for 1 s
+    p = cs.Protocol(); cs.set_target_duration(p, 1.0)
+    row = cs.gaze_trace(cs.build_schedule(p, s), 106, p)[5]
+    assert math.hypot(*row[0]) == 0.0 and math.isnan(row[1][0])
+    assert all(abs(v[1] - 7.5) < 1e-12 for v in row[2:5])
+    assert abs(row[5][1] - 7.5) < 1e-12 and math.isnan(row[6][0])
+    assert all(math.hypot(*v) == 0.0 for v in row[7:])
+    # timing that cannot work is refused with a reason
+    for kw in ({"eccentric_ms": 500, "centre_ms": 500}, {"saccade_latency_ms": (600, 400)},
+               {"eccentric_ms": 700, "centre_ms": 700}):
+        try:
+            cs.check_timing(cs.Protocol(**kw))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{kw} should be refused")
+
+
+def test_no_recentre():
+    """Direct steps from one clock position to the next: half the target time, no centre epochs."""
+    s = cs.Screen()
+    p = cs.Protocol(recentre=False)
+    ep = cs.build_schedule(p, s)
+    # 96 targets plus the two fixation brackets; 192 s of targets instead of 384
+    assert len(ep) == 98 and abs(cs.total_duration_s(p) - 212.0) < 1e-9
+    assert ep[0].kind == ep[-1].kind == "centre"
+    targets = ep[1:-1]
+    assert all(e.kind == "eccentric" for e in targets) and len(targets) == 96
+    for a, b in zip(ep, ep[1:]):                         # still gapless
+        assert abs((a.onset_s + a.duration_s) - b.onset_s) < 1e-9
+    # the dot moves at every epoch boundary, and the clock order is unchanged
+    assert all((a.x_deg, a.y_deg) != (b.x_deg, b.y_deg) for a, b in zip(ep, ep[1:]))
+    cw = [e.clock_pos for e in targets if e.direction == "cw"][:12]
+    ccw = [e.clock_pos for e in targets if e.direction == "ccw"][:12]
+    assert cw == [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert ccw == [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    # both rings still visited equally often, balanced in time
+    per_ring = {r: [e for e in targets if e.ring_deg == r] for r in p.eccentricities_deg}
+    assert {r: len(v) for r, v in per_ring.items()} == {7.5: 48, 3.75: 48}
+    means = {r: sum(e.onset_s for e in v) / len(v) for r, v in per_ring.items()}
+    assert abs(means[7.5] - means[3.75]) < 1e-6
+    # epoch count in the config header agrees with the schedule
+    assert cs.config_header(p, s)["derived"]["n_epochs"] == len(ep)
+    # labels: 97 jumps (lead-in -> first target ... last target -> lead-out), one NaN bin each;
+    # the bin before 250 ms carries the previous target, not the centre
+    lab = cs.gaze_trace(ep, 106, p)
+    assert sum(math.isnan(v[0]) for row in lab for v in row) == 97
+    row = lab[6]                                         # second target: one o'clock, outer ring
+    x12, y12 = cs.clock_position(0, 7.5, "cw")
+    x1, y1 = cs.clock_position(1, 7.5, "cw")
+    assert row[0] == [x12, y12] and math.isnan(row[1][0])
+    assert all(v == [x1, y1] for v in row[2:])
+    # flashes fit as before
+    p.n_flashes = 53
+    onsets = cs.add_flashes(ep, p)
+    assert len(onsets) == 53
+    assert all(b - a >= p.flash_min_gap_s - 1e-9 for a, b in zip(onsets, onsets[1:]))
 
 
 def test_random_responder_is_mostly_false_alarms():

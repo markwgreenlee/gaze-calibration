@@ -15,7 +15,39 @@ enforces foveation of each target, which is what makes the run usable as calibra
 ![Layout and timing](docs/calibration_layout.png)
 
 Default protocol: 10 s central fixation, 96 targets of 2 s each, 10 s central fixation —
-**404 s, 202 volumes at TR 2 s**, with every volume holding a single gaze position.
+**404 s, 202 volumes at TR 2 s**, with every volume holding a single gaze position. The target
+duration can be changed at startup (`--target-duration`, or **Target duration** in the browser),
+for example to 1 s (212 s run) or 4 s (788 s run).
+
+## Target duration and saccade latency
+
+- **Target duration** sets how long the dot stays on each clock position *and* on the centre
+  between positions. At 2 s (= TR) each volume holds one position; at other durations a volume can
+  hold two, which the sub-TR gaze labels (10 per volume) represent sample by sample.
+- **Saccade latency** (default 250–500 ms, `--latency 250,500`) is the time from a jump of the
+  dot to the eye arriving. The gaze labels allow for it after every jump:
+
+  | time after the jump | label |
+  |---|---|
+  | before the minimum latency (< 250 ms) | the **previous** position — the eye has not left it |
+  | between minimum and maximum (250–500 ms) | **NaN** — in flight, landing time uncertain |
+  | from the maximum latency on (≥ 500 ms) | the **new** position — settled fixation |
+
+  With TR 2 s and 200 ms bins this masks one bin per jump (the one centred 300 ms after it), so
+  DeepMReye is fine-tuned on the final, settled eye position. **Drop NaN samples when
+  fine-tuning.** The rule is recorded in `*_config.json` under `gaze_labels`.
+- **Return to centre or not.** By default the dot returns to the centre for one target duration
+  between clock positions. With `--no-recentre` (browser: **Between targets → go directly to the
+  next target**; Psychtoolbox: `'Recentre',false`) it steps straight from one clock position to
+  the next, clockwise or anticlockwise, which halves the target part of the run: **212 s, 106
+  volumes** at the default 2 s targets instead of 404 s. The 10 s central fixation at each end is
+  kept. Every step is then a jump between neighbouring positions (about 3.9° on the outer ring,
+  1.9° on the inner one), plus a ring change at each new revolution, and the latency rule below
+  applies to each of them.
+- **Red flashes** now start only after the maximum latency, so the saccade has landed, and end
+  200 ms before the target does: 500–1700 ms into a 2 s target, 500–700 ms into a 1 s target.
+  Targets shorter than about 0.8 s (with the default latency) leave no room for a flash and are
+  refused with a message.
 
 ## Requirements
 
@@ -30,6 +62,12 @@ Default protocol: 10 s central fixation, 96 targets of 2 s each, 10 s central fi
 ```bash
 # verify the schedule and geometry — no PsychoPy needed, under a second
 python test_calib_schedule.py
+
+# no return to centre between targets: 212 s instead of 404 s
+python neck_vib_calibration.py --participant P01 --session lab --no-recentre
+
+# 1 s targets, saccade latency 250-500 ms
+python neck_vib_calibration.py --participant P01 --session lab --target-duration 1 --latency 250,500
 
 # desk check: 96 s, one ring, windowed
 python neck_vib_calibration.py --participant TEST --session desk \
@@ -124,7 +162,7 @@ cd gaze-calibration
 python test_calib_schedule.py
 ```
 
-All nine tests passing confirms the transfer is intact; they need only the standard library, so any
+All twelve tests passing confirms the transfer is intact; they need only the standard library, so any
 Python 3.8+ on that machine will run them. If the machine has no git, use **Code → Download ZIP** on
 the repository page, or copy the folder from a USB stick — the code is 270 kB.
 
@@ -221,7 +259,7 @@ Four files per run, written to `logs/`:
 | `*_log.tsv` | every event with its measured time: epoch onsets with intended-versus-actual, flashes, key presses |
 | `*_events.tsv` | BIDS-style events file for the GLM |
 | `*_config.json` | full protocol, screen and window specification, plus the performance summary |
-| `*_gazelabels.npy` | `(volumes, 10, 2)` intended gaze in degrees — the array DeepMReye fine-tuning consumes |
+| `*_gazelabels.npy` | `(volumes, 10, 2)` expected gaze in degrees, corrected for saccade latency (NaN in the latency window) — the array DeepMReye fine-tuning consumes |
 
 The `gaze_labels` block in the config states the convention explicitly: units, origin, axis signs,
 what `t = 0` means, what a NaN means, the TR and the lead-volume count. **Check the vertical sign
@@ -256,7 +294,10 @@ stimulus by one frame and nothing accumulates.
 | `--rings` | `7.5,3.75` | ring eccentricities in degrees |
 | `--ring-order` | `interleaved` | alternate rings per revolution, or `blocked` for two phases |
 | `--revolutions` | 2 | revolutions per ring per direction |
-| `--flashes` | 96 | red-flash targets; auto-rescales to ~1 per 4 s when `--revolutions` is set |
+| `--target-duration` | 2.0 | seconds on each target and on the centre between targets |
+| `--no-recentre` | off | step directly from one clock position to the next, without returning to the centre in between |
+| `--latency` | `250,500` | saccade latency window in ms: previous position / NaN / new position in the gaze labels; flashes start after the maximum |
+| `--flashes` | 96 | red-flash targets; auto-rescales to ~1 per 4 s when `--revolutions`, `--target-duration` or `--no-recentre` is set |
 | `--lead-in`, `--lead-out` | 10 | central fixation at each end, seconds |
 | `--distance` | 1200 | viewing distance in mm |
 | `--screen-mm` | Dell P2723QE | physical active area as `WIDTHxHEIGHT` in mm |
@@ -268,10 +309,11 @@ Escape aborts a run cleanly and still writes every output file, with `aborted: t
 
 ## Testing
 
-`test_calib_schedule.py` holds nine checks: geometry against the physical panel, clock positions on
+`test_calib_schedule.py` holds twelve checks: geometry against the physical panel, clock positions on
 both rings, schedule shape and timing, two-ring interleaving (equal visits, equal mean onset,
 blocked ordering separating the rings in time), the fixation brackets, flash placement, response
-scoring, the gaze-label array, and a random-responder control confirming the detection task can
+scoring, the gaze-label array, the saccade-latency correction, other target durations, the no-recentring schedule, and a
+random-responder control confirming the detection task can
 discriminate attention.
 
 `test_run_html.py` runs the schedule code inside `docs/run.html` under Node.js and checks that it

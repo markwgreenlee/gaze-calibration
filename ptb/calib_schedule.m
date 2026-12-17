@@ -8,6 +8,9 @@ function CS = calib_schedule()
 %     ep  = CS.build_schedule(p, sc);       struct array of epochs
 %     [ep, onsets] = CS.add_flashes(ep, p); red-flash onsets (same as Python: same random numbers)
 %     d   = CS.total_duration_s(p);
+%     p   = CS.set_target_duration(p, s);   eccentric and centre epochs both s seconds
+%     w   = CS.flash_window(p);             [lo hi] ms after epoch onset for a flash to start
+%     msg = CS.timing_error(p);             '' if target duration and latency fit, else why not
 %     g   = CS.gaze_trace(ep, nVolumes, p); nVolumes x subtr x 2 labels, NaN outside the run
 %     s   = CS.score_responses(onsets, responseTimes);
 %     CS.write_events_tsv(file, ep);         BIDS events file, byte-identical to Python's
@@ -27,6 +30,9 @@ CS.clock_position = @clock_position;
 CS.build_schedule = @build_schedule;
 CS.add_flashes = @add_flashes;
 CS.total_duration_s = @total_duration_s;
+CS.set_target_duration = @set_target_duration;
+CS.flash_window = @flash_window;
+CS.timing_error = @timing_error;
 CS.gaze_trace = @gaze_trace;
 CS.score_responses = @score_responses;
 CS.events_tsv = @events_tsv;
@@ -39,9 +45,11 @@ end
 % ------------------------------------------------------------------------------------ configuration
 function p = default_protocol()
 p = struct('eccentricities_deg', [7.5 3.75], 'ring_order', 'interleaved', 'n_positions', 12, ...
-    'revolutions', 2, 'eccentric_ms', 2000, 'centre_ms', 2000, 'lead_in_s', 10.0, ...
+    'revolutions', 2, 'eccentric_ms', 2000, 'centre_ms', 2000, ...
+    'saccade_latency_ms', [250 500], 'recentre', true, 'lead_in_s', 10.0, ...
     'lead_out_s', 10.0, 'dot_diameter_deg', 0.35, 'flash_ms', 100, 'n_flashes', 96, ...
-    'flash_min_gap_s', 2.0, 'flash_window_ms', [400 1600], 'flash_on_centre_epochs', true, ...
+    'flash_min_gap_s', 2.0, 'flash_window_ms', [], 'flash_end_margin_ms', 200, ...
+    'flash_on_centre_epochs', true, ...
     'rng_seed', 20261023, 'trigger_key', '5', 'wait_for_trigger', false, 'tr_s', 2.0, ...
     'subtr_per_tr', 10);
 p.directions = {'cw', 'ccw'};
@@ -134,10 +142,12 @@ for k = 1:size(plan, 1)
         out = [out, make_epoch(idx, direction, rev, h, disp_pos, ring, 'eccentric', t, ...
                                p.eccentric_ms / 1000.0, x, y, px, py)]; %#ok<AGROW>
         t = t + p.eccentric_ms / 1000.0; idx = idx + 1;
-        [px, py] = deg_to_px(sc, 0.0, 0.0);
-        out = [out, make_epoch(idx, direction, rev, NaN, NaN, 0.0, 'centre', t, ...
-                               p.centre_ms / 1000.0, 0.0, 0.0, px, py)]; %#ok<AGROW>
-        t = t + p.centre_ms / 1000.0; idx = idx + 1;
+        if p.recentre                                % else straight on to the next position
+            [px, py] = deg_to_px(sc, 0.0, 0.0);
+            out = [out, make_epoch(idx, direction, rev, NaN, NaN, 0.0, 'centre', t, ...
+                                   p.centre_ms / 1000.0, 0.0, 0.0, px, py)]; %#ok<AGROW>
+            t = t + p.centre_ms / 1000.0; idx = idx + 1;
+        end
     end
 end
 if p.lead_out_s > 0
@@ -146,18 +156,48 @@ end
 end
 
 function d = total_duration_s(p)
-per_rev = p.n_positions * (p.eccentric_ms + p.centre_ms);
+per_rev = p.n_positions * (p.eccentric_ms + p.recentre * p.centre_ms);
 n_rev = p.revolutions * numel(p.eccentricities_deg) * numel(p.directions);
 d = n_rev * per_rev / 1000.0 + p.lead_in_s + p.lead_out_s;
 end
 
+% ------------------------------------------------------------------------------------ timing
+function p = set_target_duration(p, seconds)
+% eccentric and centre epochs both last this long
+p.eccentric_ms = py_round(seconds * 1000);
+p.centre_ms = p.eccentric_ms;
+end
+
+function w = flash_window(p)
+% [lo hi] in ms after epoch onset: from the upper saccade latency to margin + flash before the end
+if ~isempty(p.flash_window_ms), w = p.flash_window_ms; return; end
+shortest = min(p.eccentric_ms, p.centre_ms);
+w = [p.saccade_latency_ms(2), shortest - p.flash_ms - p.flash_end_margin_ms];
+end
+
+function msg = timing_error(p)
+lat = p.saccade_latency_ms; shortest = min(p.eccentric_ms, p.centre_ms); msg = '';
+if ~(lat(1) >= 0 && lat(1) <= lat(2))
+    msg = sprintf('saccade latency must satisfy 0 <= min <= max, got %g-%g ms', lat(1), lat(2));
+elseif lat(2) >= shortest
+    msg = sprintf(['maximum saccade latency (%g ms) must be shorter than the target duration ' ...
+                   '(%g ms)'], lat(2), shortest);
+else
+    w = flash_window(p);
+    if w(1) > w(2) || w(2) + p.flash_ms > shortest
+        msg = sprintf(['no room for a red flash: it must start after %g ms and end %g ms before ' ...
+                       'a %g ms target ends. Lengthen the target duration or shorten the latency.'], ...
+                      w(1), p.flash_end_margin_ms, shortest);
+    end
+end
+end
+
 % ------------------------------------------------------------------------------------ flashes
 function [epochs, onsets] = add_flashes(epochs, p)
+msg = timing_error(p);
+if ~isempty(msg), error(msg); end
 rng = pyr_seed(p.rng_seed);
-lo = p.flash_window_ms(1); hi = p.flash_window_ms(2);
-if hi + p.flash_ms > min(p.eccentric_ms, p.centre_ms)
-    error('flash window must end before the shortest epoch does');
-end
+w = flash_window(p); lo = w(1); hi = w(2);
 pool = [];
 for k = 1:numel(epochs)
     if (p.flash_on_centre_epochs || strcmp(epochs(k).kind, 'eccentric')) && epochs(k).index > 0
@@ -184,14 +224,25 @@ if nargin < 4, t_zero = 0.0; end
 dt = p.tr_s / p.subtr_per_tr;
 starts = [epochs.onset_s];
 endt = epochs(end).onset_s + epochs(end).duration_s;
+lat_lo = p.saccade_latency_ms(1); lat_hi = p.saccade_latency_ms(2); eps_ms = 1e-6;
 g = NaN(n_volumes, p.subtr_per_tr, 2);
 for v = 0:(n_volumes - 1)
     for s = 0:(p.subtr_per_tr - 1)
         t = t_zero + v * p.tr_s + (s + 0.5) * dt;
         if t < starts(1) || t >= endt, continue; end
         i = find(starts <= t, 1, 'last');            % bisect_right(starts, t) - 1
-        g(v + 1, s + 1, 1) = epochs(i).x_deg;
-        g(v + 1, s + 1, 2) = epochs(i).y_deg;
+        x = epochs(i).x_deg; y = epochs(i).y_deg;
+        if i > 1 && (epochs(i - 1).x_deg ~= x || epochs(i - 1).y_deg ~= y)
+            % saccade latency: previous position, then NaN, then the new one
+            since_ms = (t - epochs(i).onset_s) * 1000.0;
+            if since_ms + eps_ms < lat_lo
+                x = epochs(i - 1).x_deg; y = epochs(i - 1).y_deg;
+            elseif since_ms + eps_ms < lat_hi
+                continue;                             % stays NaN
+            end
+        end
+        g(v + 1, s + 1, 1) = x;
+        g(v + 1, s + 1, 2) = y;
     end
 end
 end

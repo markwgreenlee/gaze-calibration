@@ -1,7 +1,11 @@
 """Gaze-calibration run for MR-based eye tracking (DeepMReye), neck-vibration study.
 
 A white dot steps around a virtual clock face: twelve o'clock, back to centre, one o'clock, back
-to centre, and so on, 2000 ms per position (one TR, so every volume holds a single gaze position).
+to centre, and so on, 2000 ms per position by default (one TR, so every volume holds a single gaze
+position; --target-duration changes it). Gaze labels allow for a 250-500 ms saccade latency after
+each jump (--latency): the previous position before 250 ms, NaN up to 500 ms, the new one after.
+With --no-recentre the dot steps directly from one clock position to the next, without returning
+to the centre in between, which halves the target part of the run.
 Targets sit on two rings, 7.5 deg and 3.75 deg, so the decoder is fine-tuned across the gaze range
 rather than only at its edge. Rings alternate revolution by revolution — outer, inner, outer, inner
 clockwise, then inner, outer, inner, outer anticlockwise — so eccentricity is not confounded with
@@ -65,6 +69,16 @@ def parse_args():
                    help="number of red-flash targets in the run (default 96, about one per 4 s)")
     p.add_argument("--revolutions", type=int, default=None,
                    help="revolutions per ring per direction (default 2; use 1 for a quick check)")
+    p.add_argument("--target-duration", type=float, default=None,
+                   help="seconds the dot stays on each target and on the centre between targets "
+                        "(default 2.0, one TR); e.g. 1 or 4")
+    p.add_argument("--no-recentre", action="store_true",
+                   help="step directly from one clock position to the next instead of returning "
+                        "to the centre between targets; halves the target part of the run")
+    p.add_argument("--latency", default=None,
+                   help="saccade latency window MIN,MAX in ms (default 250,500). Gaze labels keep "
+                        "the previous position before MIN, are NaN between MIN and MAX, and take "
+                        "the new position from MAX on; red flashes start after MAX")
     p.add_argument("--distance", type=float, default=None,
                    help="override viewing distance in mm (default 1200)")
     p.add_argument("--lead-in", type=float, default=None,
@@ -119,9 +133,20 @@ def build_config(args):
         proto.lead_in_s = args.lead_in
     if args.lead_out is not None:
         proto.lead_out_s = args.lead_out
+    if args.target_duration is not None:
+        cs.set_target_duration(proto, args.target_duration)
+    if args.latency is not None:
+        lo, hi = (int(round(float(v))) for v in args.latency.split(","))
+        proto.saccade_latency_ms = (lo, hi)
+    proto.recentre = not args.no_recentre
+    try:
+        cs.check_timing(proto)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     proto.wait_for_trigger = bool(args.scanner)
-    if args.flashes is None and args.revolutions is not None:
-        # Hold the agreed rate of roughly one flash per 4 s when the run is shortened. Computed
+    if args.flashes is None and (args.revolutions is not None
+                                 or args.target_duration is not None or args.no_recentre):
+        # Hold the agreed rate of roughly one flash per 4 s when the run length changes. Computed
         # last, so --lead-in and --lead-out are already in the duration.
         proto.n_flashes = max(1, round(cs.total_duration_s(proto) / 4))
     off = [e for e in cs.build_schedule(proto, screen) if not screen.fits(e.x_deg, e.y_deg, 5.0)]
@@ -352,7 +377,7 @@ def main():
             "axes": "index 0 = horizontal, positive right; index 1 = vertical, positive UP",
             "time_zero": "trigger" if proto.wait_for_trigger else "experimenter keypress",
             "sampling": "centre of each sub-TR bin; row i is series volume i",
-            "nan_meaning": "no scheduled gaze position for that bin (before or after the run)",
+            **cs.label_convention(proto),
             "note": ("DeepMReye's own calibration loader flips the vertical axis for its screen; "
                      "check the sign against this convention before fine-tuning."),
             "scanner_series": args.series}})

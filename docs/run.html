@@ -82,6 +82,11 @@
         <select id="ring_order"><option value="interleaved">interleaved</option><option value="blocked">blocked</option></select></div>
       <div><label for="lead_in">Lead-in fixation (s)</label><input id="lead_in" type="number" step="any" min="0" value="10"></div>
       <div><label for="lead_out">Lead-out fixation (s)</label><input id="lead_out" type="number" step="any" min="0" value="10"></div>
+      <div><label for="recentre">Between targets</label>
+        <select id="recentre"><option value="yes">return to centre</option><option value="no">go directly to the next target</option></select></div>
+      <div><label for="target_duration">Target duration (s)</label><input id="target_duration" type="number" step="any" min="0.1" value="2"></div>
+      <div><label for="latency_min">Saccade latency, min (ms)</label><input id="latency_min" type="number" step="any" min="0" value="250"></div>
+      <div><label for="latency_max">Saccade latency, max (ms)</label><input id="latency_max" type="number" step="any" min="0" value="500"></div>
       <div><label for="flashes">Red flashes (blank = one per ~4 s)</label><input id="flashes" type="number" min="1" value=""></div>
     </div>
     <p class="derived" id="protoInfo"></p>
@@ -207,8 +212,8 @@
   function defaultProtocol() {
     return { eccentricities_deg: [7.5, 3.75], ring_order: "interleaved", n_positions: 12,
              revolutions: 2, directions: ["cw", "ccw"], eccentric_ms: 2000, centre_ms: 2000,
-             lead_in_s: 10.0, lead_out_s: 10.0, dot_diameter_deg: 0.35, flash_ms: 100,
-             n_flashes: 96, flash_min_gap_s: 2.0, flash_window_ms: [400, 1600],
+             saccade_latency_ms: [250, 500], recentre: true, lead_in_s: 10.0, lead_out_s: 10.0, dot_diameter_deg: 0.35, flash_ms: 100,
+             n_flashes: 96, flash_min_gap_s: 2.0, flash_window_ms: null, flash_end_margin_ms: 200,
              flash_on_centre_epochs: true, rng_seed: 20261023, response_keys: ["space", "1"],
              trigger_key: "5", wait_for_trigger: false, quit_key: "escape", tr_s: 2.0,
              subtr_per_tr: 10 };
@@ -260,8 +265,9 @@
     for (const [direction, ring, rev] of plan) {
       for (let h = 0; h < p.n_positions; h++) {
         const [x, y] = clockPosition(h, ring, direction);
-        for (const [kind, durMs, xx, yy] of [["eccentric", p.eccentric_ms, x, y],
-                                             ["centre", p.centre_ms, 0.0, 0.0]]) {
+        const steps = [["eccentric", p.eccentric_ms, x, y]];
+        if (p.recentre) steps.push(["centre", p.centre_ms, 0.0, 0.0]);
+        for (const [kind, durMs, xx, yy] of steps) {
           const [px, py] = degToPx(sc, xx, yy);
           const disp = h === 0 ? 12 : (direction === "cw" ? h : 12 - h);
           const ecc = kind === "eccentric";
@@ -279,10 +285,30 @@
                        x_deg: 0.0, y_deg: 0.0 }));
     return out;
   }
+  // ---------------------------------------------------------------- timing
+  function setTargetDuration(p, seconds) {
+    p.eccentric_ms = p.centre_ms = pyRound(seconds * 1000);
+  }
+  function flashWindow(p) {
+    if (p.flash_window_ms) return p.flash_window_ms.slice();
+    const shortest = Math.min(p.eccentric_ms, p.centre_ms);
+    return [p.saccade_latency_ms[1], shortest - p.flash_ms - p.flash_end_margin_ms];
+  }
+  // "" when target duration and latency fit together, else the reason they do not
+  function timingError(p) {
+    const [latLo, latHi] = p.saccade_latency_ms, shortest = Math.min(p.eccentric_ms, p.centre_ms);
+    if (!(latLo >= 0 && latLo <= latHi)) return `saccade latency must satisfy 0 <= min <= max, got ${latLo}-${latHi} ms`;
+    if (latHi >= shortest) return `maximum saccade latency (${latHi} ms) must be shorter than the target duration (${shortest} ms)`;
+    const [lo, hi] = flashWindow(p);
+    if (lo > hi || hi + p.flash_ms > shortest)
+      return `no room for a red flash: it must start after ${lo} ms and end ${p.flash_end_margin_ms} ms ` +
+             `before a ${shortest} ms target ends. Lengthen the target duration or shorten the latency.`;
+    return "";
+  }
   function addFlashes(epochs, p) {
-    const rng = new PyRandom(p.rng_seed), [lo, hi] = p.flash_window_ms;
-    if (hi + p.flash_ms > Math.min(p.eccentric_ms, p.centre_ms))
-      throw new Error("flash window must end before the shortest epoch does");
+    const err = timingError(p);
+    if (err) throw new Error(err);
+    const rng = new PyRandom(p.rng_seed), [lo, hi] = flashWindow(p);
     const pool = epochs.filter((e) => (p.flash_on_centre_epochs || e.kind === "eccentric") && e.index > 0);
     rng.shuffle(pool);
     const chosen = [], onsets = [];
@@ -296,7 +322,7 @@
     return onsets.sort((a, b) => a - b);
   }
   function totalDurationS(p) {
-    const perRev = p.n_positions * (p.eccentric_ms + p.centre_ms);
+    const perRev = p.n_positions * (p.eccentric_ms + (p.recentre ? p.centre_ms : 0));
     const nRev = p.revolutions * p.eccentricities_deg.length * p.directions.length;
     return nRev * perRev / 1000.0 + p.lead_in_s + p.lead_out_s;
   }
@@ -304,6 +330,7 @@
   // ---------------------------------------------------------------- DeepMReye labels
   function gazeTrace(epochs, nVolumes, p, tZero) {
     tZero = tZero || 0.0;
+    const [latLo, latHi] = p.saccade_latency_ms, EPS = 1e-6;
     const dt = p.tr_s / p.subtr_per_tr, starts = epochs.map((e) => e.onset_s);
     const end = epochs[epochs.length - 1].onset_s + epochs[epochs.length - 1].duration_s;
     const out = [];
@@ -314,7 +341,15 @@
         if (t < starts[0] || t >= end) { row.push([NaN, NaN]); continue; }
         let lo = 0, hi = starts.length;                     // bisect_right
         while (lo < hi) { const m = (lo + hi) >> 1; if (t < starts[m]) hi = m; else lo = m + 1; }
-        const e = epochs[lo - 1]; row.push([e.x_deg, e.y_deg]);
+        const i = lo - 1, e = epochs[i];
+        if (i > 0) {                                        // saccade latency after a jump
+          const prev = epochs[i - 1], sinceMs = (t - e.onset_s) * 1000.0;
+          if (prev.x_deg !== e.x_deg || prev.y_deg !== e.y_deg) {
+            if (sinceMs + EPS < latLo) { row.push([prev.x_deg, prev.y_deg]); continue; }
+            if (sinceMs + EPS < latHi) { row.push([NaN, NaN]); continue; }
+          }
+        }
+        row.push([e.x_deg, e.y_deg]);
       }
       out.push(row);
     }
@@ -384,6 +419,7 @@
 
   root.CS = { PyRandom, pyRound, defaultScreen, defaultProtocol, degToPx, degToPxSize, fits,
               maxEccentricityDeg, mmPerPx, clockPosition, buildSchedule, addFlashes,
+              setTargetDuration, flashWindow, timingError,
               totalDurationS, gazeTrace, scoreResponses, eventsTsv, npyFloat32 };
 })(typeof window !== "undefined" ? window : globalThis);
 </script>
@@ -393,7 +429,8 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const FIELDS = ["participant", "session", "run", "series", "width_mm", "height_mm", "distance_mm",
-                  "refresh_hz", "rings", "revolutions", "ring_order", "lead_in", "lead_out", "flashes",
+                  "refresh_hz", "rings", "revolutions", "ring_order", "lead_in", "lead_out",
+                  "recentre", "target_duration", "latency_min", "latency_max", "flashes",
                   "scanner", "trigger_key", "response_keys", "tr", "volumes", "lead_volumes"];
   const STORE = "gazeCalibrationSettings.v1";
 
@@ -429,14 +466,18 @@
     p.ring_order = $("ring_order").value;
     p.revolutions = int("revolutions");
     p.lead_in_s = num("lead_in"); p.lead_out_s = num("lead_out");
+    p.recentre = $("recentre").value !== "no";
+    CS.setTargetDuration(p, num("target_duration"));
+    p.saccade_latency_ms = [CS.pyRound(num("latency_min")), CS.pyRound(num("latency_max"))];
     p.tr_s = num("tr");
     p.wait_for_trigger = $("scanner").checked;
     p.trigger_key = $("trigger_key").value.trim() || "5";
     p.response_keys = $("response_keys").value.split(",").map((v) => v.trim()).filter(Boolean);
     // Same rule as the PsychoPy script: an explicit number wins; otherwise a run with a changed
-    // number of revolutions keeps about one flash per 4 s, and the default protocol keeps 96.
+    // number of revolutions or target duration keeps about one flash per 4 s, and the default
+    // protocol keeps 96.
     if ($("flashes").value !== "") p.n_flashes = int("flashes");
-    else if (p.revolutions !== 2) p.n_flashes = Math.max(1, CS.pyRound(CS.totalDurationS(p) / 4));
+    else if (p.revolutions !== 2 || p.eccentric_ms !== 2000 || !p.recentre) p.n_flashes = Math.max(1, CS.pyRound(CS.totalDurationS(p) / 4));
     const meta = { participant: $("participant").value.trim() || "TEST", session: $("session").value.trim() || "lab",
                    run: $("run").value.trim() || "1", series: $("series").value.trim() || null,
                    volumes: $("volumes").value === "" ? null : int("volumes"),
@@ -451,6 +492,8 @@
     if (!p.eccentricities_deg.length) bad.push("give at least one ring eccentricity");
     if (!(p.revolutions >= 1)) bad.push("revolutions must be at least 1");
     if (!(p.lead_in_s >= 0) || !(p.lead_out_s >= 0)) bad.push("lead-in and lead-out must be 0 or more");
+    if (!(p.eccentric_ms > 0)) bad.push("target duration must be a positive number");
+    else { const te = CS.timingError(p); if (te) bad.push(te); }
     if (bad.length) return bad.join("; ");
     const off = CS.buildSchedule(p, sc).filter((e) => !CS.fits(sc, e.x_deg, e.y_deg, 5.0));
     if (off.length) {
@@ -472,7 +515,9 @@
     const dur = CS.totalDurationS(p);
     $("protoInfo").innerHTML = isFinite(dur) ?
       `Run length <b>${dur.toFixed(0)} s</b> = <b>${(dur / p.tr_s).toFixed(1)} volumes</b> at TR ${p.tr_s} s · ` +
-      `${p.n_flashes} red flashes` : "";
+      `${p.n_flashes} red flashes` + (CS.timingError(p) ? "" :
+      ` between ${CS.flashWindow(p).join("–")} ms into a target · labels NaN ` +
+      `${p.saccade_latency_ms[0]}–${p.saccade_latency_ms[1]} ms after each jump`) : "";
     const err = validate(cfg);
     $("startErr").textContent = err;
     $("start").disabled = $("startWin").disabled = !!err;
@@ -627,6 +672,7 @@
     const config = {
       screen: sc, protocol: p,
       derived: { total_duration_s: duration, n_volumes_at_tr: duration / p.tr_s, n_epochs: epochs.length,
+                 target_duration_s: p.eccentric_ms / 1000, flash_window_ms: CS.flashWindow(p),
                  ring_radius_mm: ringMm, dot_diameter_px: 2 * dotR, max_eccentricity_deg: me },
       participant: meta.participant, session: meta.session, run: meta.run, started: stamp,
       browser_window: { canvas_px: [cv.width, cv.height], device_pixel_ratio: dpr, fullscreen,
@@ -639,7 +685,10 @@
         axes: "index 0 = horizontal, positive right; index 1 = vertical, positive UP",
         time_zero: p.wait_for_trigger ? "trigger" : "experimenter keypress",
         sampling: "centre of each sub-TR bin; row i is series volume i",
-        nan_meaning: "no scheduled gaze position for that bin (before or after the run)",
+        saccade_latency_ms: p.saccade_latency_ms.slice(),
+        latency_rule: `after each jump of the dot: samples < ${p.saccade_latency_ms[0]} ms carry the previous position, ` +
+          `${p.saccade_latency_ms[0]}-${p.saccade_latency_ms[1]} ms are NaN, >= ${p.saccade_latency_ms[1]} ms carry the new one`,
+        nan_meaning: "no scheduled gaze position for that bin (before or after the run), or the bin falls in the saccade-latency window after a jump; drop NaN samples when fine-tuning",
         note: "DeepMReye's own calibration loader flips the vertical axis for its screen; check the sign against this convention before fine-tuning.",
         scanner_series: meta.series } };
 

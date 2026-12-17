@@ -2,7 +2,8 @@ function summary = neck_vib_calibration_ptb(varargin)
 % NECK_VIB_CALIBRATION_PTB  Clock-face gaze calibration for DeepMReye, Psychtoolbox version.
 %
 % A dot steps through the 12 clock positions on a 7.5 deg and a 3.75 deg ring, clockwise and then
-% anticlockwise, returning to the centre between positions: 2000 ms per position (one TR), with
+% anticlockwise, returning to the centre between positions: 2000 ms per position (one TR) by
+% default ('TargetDuration' changes it), with
 % 10 s of central fixation at each end. 404 s in total, 202 volumes at TR 2 s. The participant
 % presses a key whenever the dot briefly turns red. Same schedule, flashes, timing log, events file
 % and DeepMReye gaze labels as neck_vib_calibration.py (PsychoPy) and docs/run.html (browser).
@@ -33,7 +34,14 @@ function summary = neck_vib_calibration_ptb(varargin)
 %   Revolutions         per ring and direction                                 (default 2)
 %   RingOrder           'interleaved' or 'blocked'
 %   LeadIn, LeadOut     central fixation at start and end, s                   (default 10, 10)
-%   Flashes             number of red flashes (default 96; ~1 per 4 s if Revolutions is given)
+%   TargetDuration      s on each target and on the centre between targets    (default 2)
+%   Recentre            true: return to the centre between targets (default); false: step
+%                       directly from one clock position to the next (halves the target part)
+%   LatencyMS [min max] saccade latency: labels keep the previous position before min, are NaN
+%                       from min to max, take the new one from max; flashes start after max
+%                                                                          (default [250 500])
+%   Flashes             number of red flashes (default 96; ~1 per 4 s if Revolutions or
+%                       TargetDuration is given, or Recentre is false)
 %   Scanner             wait for the trigger key instead of space              (default false)
 %   TriggerKey          '5';   ResponseKeys  {'space','1'}
 %   TR, Volumes, LeadVolumes   for the gaze-label file (Volumes default: run length)
@@ -57,12 +65,17 @@ p.ring_order = o.RingOrder;
 p.revolutions = o.Revolutions;
 p.lead_in_s = o.LeadIn; p.lead_out_s = o.LeadOut;
 p.tr_s = o.TR;
+p = CS.set_target_duration(p, o.TargetDuration);
+p.recentre = logical(o.Recentre);
+p.saccade_latency_ms = round(o.LatencyMS(:)');
+msg = CS.timing_error(p);
+if ~isempty(msg), error(msg); end
 p.wait_for_trigger = logical(o.Scanner);
 p.trigger_key = o.TriggerKey;
 p.response_keys = cellstr(o.ResponseKeys);
 if ~isempty(o.Flashes)
     p.n_flashes = o.Flashes;
-elseif o.given.Revolutions                   % same rule as the PsychoPy script
+elseif o.given.Revolutions || o.given.TargetDuration || ~p.recentre   % as in the PsychoPy script
     p.n_flashes = max(1, CS.py_round(CS.total_duration_s(p) / 4));
 end
 
@@ -296,7 +309,8 @@ me = CS.max_eccentricity_deg(sc);
 cfg = struct('screen', sc, 'protocol', p, 'participant', o.Participant, 'session', o.Session, ...
     'run', o.Run, 'started', stamp, 'performance', summary);
 cfg.derived = struct('total_duration_s', duration, 'n_volumes_at_tr', duration / p.tr_s, ...
-    'n_epochs', numel(epochs), 'dot_diameter_px', dot_px, 'max_eccentricity_deg', me);
+    'n_epochs', numel(epochs), 'target_duration_s', p.eccentric_ms / 1000, ...
+    'flash_window_ms', CS.flash_window(p), 'dot_diameter_px', dot_px, 'max_eccentricity_deg', me);
 cfg.psychtoolbox = struct('flip_interval_ms', 1000 * ifi, 'windowed', logical(o.Windowed), ...
     'skip_sync_tests', logical(o.Windowed || o.SkipSyncTests), 'simulated_trigger', logical(o.SimulateTrigger), ...
     'timing', 'Screen(''Flip'') stimulus-onset timestamps and KbQueue key times, one GetSecs clock');
@@ -307,6 +321,12 @@ cfg.gaze_labels = struct('file', [base '_gazelabels.npy'], 'shape', [nvol p.subt
     'axes', 'index 0 = horizontal, positive right; index 1 = vertical, positive UP', ...
     'time_zero', ternary(p.wait_for_trigger && ~o.SimulateTrigger, 'trigger', 'run start'), ...
     'sampling', 'centre of each sub-TR bin; row i is series volume i', ...
+    'saccade_latency_ms', p.saccade_latency_ms, ...
+    'latency_rule', sprintf(['after each jump of the dot: samples < %d ms carry the previous ' ...
+        'position, %d-%d ms are NaN, >= %d ms carry the new one'], p.saccade_latency_ms(1), ...
+        p.saccade_latency_ms(1), p.saccade_latency_ms(2), p.saccade_latency_ms(2)), ...
+    'nan_meaning', ['no scheduled gaze position for that bin (before or after the run), or the ' ...
+        'bin falls in the saccade-latency window after a jump; drop NaN samples when fine-tuning'], ...
     'note', 'DeepMReye''s own calibration loader flips the vertical axis for its screen; check the sign before fine-tuning.', ...
     'scanner_series', o.Series);
 try
@@ -327,7 +347,8 @@ end
 function o = parse_options(args)
 o = struct('Participant', 'TEST', 'Session', 'lab', 'Run', '1', 'Series', '', ...
     'ScreenMM', [597 336], 'DistanceMM', 1200, 'Rings', [7.5 3.75], 'Revolutions', 2, ...
-    'RingOrder', 'interleaved', 'LeadIn', 10, 'LeadOut', 10, 'Flashes', [], 'Scanner', false, ...
+    'RingOrder', 'interleaved', 'LeadIn', 10, 'LeadOut', 10, 'TargetDuration', 2.0, ...
+    'LatencyMS', [250 500], 'Recentre', true, 'Flashes', [], 'Scanner', false, ...
     'TriggerKey', '5', 'ResponseKeys', {{'space', '1'}}, 'TR', 2.0, 'Volumes', [], 'LeadVolumes', 0, ...
     'ScreenNumber', [], 'Windowed', false, 'SkipSyncTests', false, 'SimulateTrigger', false, ...
     'OutDir', fullfile(pwd, 'logs'));

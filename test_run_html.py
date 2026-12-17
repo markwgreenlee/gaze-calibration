@@ -32,6 +32,12 @@ CASES = {
     "blocked, three rings": {"eccentricities_deg": (7.5, 5.0, 2.5), "ring_order": "blocked",
                              "revolutions": 1, "n_flashes": 40},
     "short lead": {"lead_in_s": 4.0, "lead_out_s": 6.0, "n_flashes": 60},
+    "1 s targets": {"eccentric_ms": 1000, "centre_ms": 1000, "n_flashes": 53},
+    "4 s targets, latency 200-600": {"eccentric_ms": 4000, "centre_ms": 4000, "revolutions": 1,
+                                     "saccade_latency_ms": (200, 600), "n_flashes": 100},
+    "no re-centring": {"recentre": False, "n_flashes": 53},
+    "no re-centring, 1 s, blocked": {"recentre": False, "eccentric_ms": 1000, "centre_ms": 1000,
+                                     "ring_order": "blocked", "n_flashes": 29},
 }
 SCREENS = {"default": {}, "projector": {"width_px": 1920, "height_px": 1080, "width_mm": 420.0,
                                         "height_mm": 236.0, "distance_mm": 1000.0}}
